@@ -1,4 +1,8 @@
 {
+  "scripts": {
+    "build": "npm --prefix frontend install --no-audit --no-fund --progress=false && npm --prefix frontend run build",
+    "deploy:cf": "npm run build && wrangler deploy"
+  },
   "dependencies": {
     "@neon/config": "^1.14.14",
     "@neon/env": "^2.1.17",
