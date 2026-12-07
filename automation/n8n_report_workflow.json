@@ -1,0 +1,33 @@
+{
+  "name": "GeoAI Spatial Report Delivery (n8n)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "geoai-report",
+        "responseMode": "onReceived"
+      },
+      "id": "webhook-trigger",
+      "name": "GeoAI Report Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $input.first().json;\nconst r = payload.result || {};\nreturn [{ json: {\n  analysis_id: payload.analysis_id,\n  email: payload.email || 'user@example.com',\n  question: r.question,\n  mode: r.mode,\n  explanation: r.explanation,\n  area_km2: r.geometry_summary?.area_km2\n}}];"
+      },
+      "id": "format-summary",
+      "name": "Format Spatial Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    }
+  ],
+  "connections": {
+    "GeoAI Report Webhook": {
+      "main": [[{ "node": "Format Spatial Summary", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false
+}

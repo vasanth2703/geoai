@@ -1,0 +1,36 @@
+{
+  "model_name": "vagamon_landslide_rf",
+  "version": "0.1.0",
+  "crs": "EPSG:32643",
+  "training_domain_bbox_4326": [
+    76.8,
+    9.58,
+    77.0,
+    9.78
+  ],
+  "resolution_m": 30.0,
+  "feature_order": [
+    "elev_1",
+    "Slope_1",
+    "northness",
+    "eastness",
+    "pcurv_1",
+    "planc_1",
+    "droad_1"
+  ],
+  "samples_total": 353,
+  "samples_positive": 112,
+  "samples_negative": 241,
+  "spatial_block_cv_roc_auc": 0.8656,
+  "spatial_block_cv_pr_auc": 0.7296,
+  "sklearn_version": "1.9.1",
+  "feature_importances": {
+    "elev_1": 0.2387,
+    "Slope_1": 0.4063,
+    "northness": 0.0657,
+    "eastness": 0.0716,
+    "pcurv_1": 0.0688,
+    "planc_1": 0.0612,
+    "droad_1": 0.0876
+  }
+}

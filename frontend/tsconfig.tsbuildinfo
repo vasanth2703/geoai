@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/api/client.ts","./src/components/assistantpanel.tsx","./src/components/authbar.tsx","./src/components/mapworkspace.tsx","./src/components/realtimejobssync.tsx","./src/components/sidebarleft.tsx","./src/lib/neonclient.ts","./src/types/geoai.ts"],"version":"5.7.3"}

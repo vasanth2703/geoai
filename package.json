@@ -1,0 +1,14 @@
+{
+  "dependencies": {
+    "@neon/config": "^1.14.14",
+    "@neon/env": "^2.1.17",
+    "@neon/functions": "^0.11.0",
+    "@neon/realtime": "^0.2.2",
+    "hono": "^4.13.23",
+    "jose": "^6.2.19",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
+  }
+}

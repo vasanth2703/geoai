@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Environment & Secrets
+.env
+*.pem
+*service_account*.json
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/.wrangler/
+.wrangler/
+
+# Local Data & Cache
+data/cache/
+backend/data/
+*.tif
+*.tiff
+*.pbf
+*.db
+*.sqlite
+.neon
+node_modules/
+.env.local
