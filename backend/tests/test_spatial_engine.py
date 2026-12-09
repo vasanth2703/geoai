@@ -55,6 +55,13 @@ def test_building_deduplication_prevents_double_counting():
     assert res["source_contributions"]["osm_unique"] == 1
     assert res["source_contributions"]["overture_unique"] == 1
 
+    # 3-way deduplication with Microsoft Global ML Building Footprints
+    ms_dup_of_b2 = {"type": "Feature", "properties": {"id": "ms_dup"}, "geometry": b2["geometry"]}
+    ms_new = {"type": "Feature", "properties": {"id": "ms_3"}, "geometry": {"type": "Polygon", "coordinates": [[[80.199, 12.929], [80.1992, 12.929], [80.1992, 12.9292], [80.199, 12.9292], [80.199, 12.929]]]}}
+    res3 = deduplicate_building_footprints([b1], [b1_dup, b2], ms_buildings=[ms_dup_of_b2, ms_new])
+    assert res3["building_count"] == 3
+    assert res3["source_contributions"]["ms_buildings_unique"] == 1
+
 
 def test_full_spatial_engine_pipeline_with_demo_data():
     vec = DemoChennaiVectorProvider().fetch_region_vectors(MEDAVAKKAM_POLY)

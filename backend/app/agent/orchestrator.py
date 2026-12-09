@@ -17,6 +17,7 @@ from app.db.store import store
 from app.providers.alphaearth import AlphaEarthEmbeddingProvider
 from app.providers.base import RasterProviderResult, VectorProviderResult
 from app.providers.demo_chennai import DemoChennaiSatelliteProvider, DemoChennaiVectorProvider
+from app.providers.ms_buildings import MicrosoftBuildingsProvider
 from app.providers.osm_overpass import OSMOverpassProvider
 from app.providers.overture import OvertureMapsProvider
 from app.providers.satellite_stac import PlanetaryComputerSTACProvider
@@ -63,6 +64,15 @@ def _update_stage(stages: list[dict[str, str]], idx: int, status: str, detail: s
     stages[idx]["detail"] = detail
 
 
+def _sample_for_map(features: list[dict[str, Any]], max_count: int = 4000) -> list[dict[str, Any]]:
+    """Uniformly stride features when large regions exceed WebGL vector budgets so boxes cover the whole AOI."""
+    n = len(features)
+    if n <= max_count:
+        return features
+    step = n / max_count
+    return [features[int(i * step)] for i in range(max_count)]
+
+
 def _needs_satellite(plan: QueryPlan) -> bool:
     sat_analyses = {"historical_water", "flood_exposure", "landslide_susceptibility", "elevation", "landcover", "landcover_change", "vegetation_change"}
     return any(a in sat_analyses for a in plan.required_analyses)
@@ -85,6 +95,7 @@ def _run_region_pipeline(
 
     osm_provider = OSMOverpassProvider()
     overture_provider = OvertureMapsProvider()
+    ms_provider = MicrosoftBuildingsProvider()
     stac_provider = PlanetaryComputerSTACProvider()
     alpha_provider = AlphaEarthEmbeddingProvider()
     demo_vec = DemoChennaiVectorProvider()
@@ -131,11 +142,25 @@ def _run_region_pipeline(
     if overture_res.get("available"):
         provenance_list.append(overture_res["provenance"])
 
+    ms_res = (
+        ms_provider.fetch_buildings(poly)
+        if (mode != "demo" and need_buildings)
+        else {"available": False, "buildings": []}
+    )
+    if ms_res.get("available"):
+        provenance_list.append(ms_res["provenance"])
+
     if vector_res:
         provenance_list.append(vector_res.provenance)
 
+    has_precomputed_buildings = bool(overture_res.get("buildings") or ms_res.get("buildings"))
     if stages and job_id:
-        _update_stage(stages, 1, "completed", f"Vector source: {vec_mode if vector_res else 'Unavailable'}")
+        vec_stage_label = (
+            f"Vector source: {vec_mode}"
+            if vector_res
+            else ("Vector source: Overture/MS Cached (OSM Overpass unavailable)" if has_precomputed_buildings else "Vector source: Unavailable")
+        )
+        _update_stage(stages, 1, "completed", vec_stage_label)
 
     # Stage 3: Satellite retrieval (ONLY if plan requires satellite/DEM)
     raster_res: RasterProviderResult | None = None
@@ -168,30 +193,67 @@ def _run_region_pipeline(
 
     reqs = set(plan.required_analyses)
     ndbi_arr = raster_res.bands.get("ndbi_end") if (raster_res and raster_res.available) else None
+    fused_bldg_features: list[dict[str, Any]] | None = None
 
-    if ("building_density" in reqs or "business_suitability" in reqs) and vector_res is not None:
+    if ("building_density" in reqs or "business_suitability" in reqs or "landslide_susceptibility" in reqs) and (
+        vector_res is not None or has_precomputed_buildings
+    ):
+        bldg_prov = (
+            vector_res.provenance
+            if vector_res
+            else (overture_res.get("provenance") if overture_res.get("available") else ms_res.get("provenance"))
+        )
+        source_parts = []
+        if vector_res is not None:
+            source_parts.append(vector_res.provenance.source)
+        if overture_res.get("available"):
+            source_parts.append("Overture Maps (ODbL)")
+        if ms_res.get("available"):
+            source_parts.append("Microsoft Global ML Buildings (CDLA-Permissive-2.0)")
+        combined_source = " + ".join(source_parts) or "Vector Cache"
+
         bldg_res = calculate_building_density(
             poly,
-            vector_res.buildings,
+            vector_res.buildings if vector_res else [],
             overture_buildings=overture_res.get("buildings", []),
+            ms_buildings=ms_res.get("buildings", []),
             ndbi=ndbi_arr,
-            source_label=vector_res.provenance.source,
-            data_timestamp=vector_res.provenance.data_timestamp,
+            source_label=combined_source,
+            data_timestamp=(bldg_prov.data_timestamp if bldg_prov else None),
         )
-        bldg_features = bldg_res.pop("features", [])
-        metrics["building_density"] = bldg_res
-        if bldg_features:
-            overlays.append(
-                generate_geojson_overlay(
-                    "buildings",
-                    "Buildings (Deduplicated)",
-                    "vector",
-                    "#0f766e",
-                    bldg_features[:350],
-                    vector_res.provenance,
-                    visible=("landslide_susceptibility" not in reqs),
-                )
+        if vector_res is None:
+            bldg_res["partial_source_note"] = (
+                "OpenStreetMap Overpass API was unavailable for this query; "
+                "building count reflects Overture Maps + Microsoft Global ML pre-cached footprints only."
             )
+        fused_bldg_features = bldg_res.pop("features", [])
+        metrics["building_density"] = bldg_res
+        if fused_bldg_features and ("building_density" in reqs or "business_suitability" in reqs) and bldg_prov is not None:
+            show_bldg_default = "landslide_susceptibility" not in reqs
+            osm_feats = [f for f in fused_bldg_features if f.get("properties", {}).get("dedup_source") == "osm"]
+            ov_feats = [f for f in fused_bldg_features if f.get("properties", {}).get("dedup_source") == "overture"]
+            ms_feats = [f for f in fused_bldg_features if f.get("properties", {}).get("dedup_source") == "ms_buildings"]
+
+            if osm_feats:
+                osm_sampled = _sample_for_map(osm_feats, 4000)
+                lbl = f"Buildings — OSM ({len(osm_feats):,})" + (f" [{len(osm_sampled):,} shown]" if len(osm_sampled) < len(osm_feats) else "")
+                overlays.append(
+                    generate_geojson_overlay("buildings", lbl, "vector", "#0f766e", osm_sampled, bldg_prov, visible=show_bldg_default)
+                )
+            if ov_feats:
+                ov_sampled = _sample_for_map(ov_feats, 4000)
+                ov_prov = overture_res.get("provenance") or bldg_prov
+                lbl = f"Buildings — Overture Maps ({len(ov_feats):,})" + (f" [{len(ov_sampled):,} shown]" if len(ov_sampled) < len(ov_feats) else "")
+                overlays.append(
+                    generate_geojson_overlay("buildings_overture", lbl, "vector", "#0284c7", ov_sampled, ov_prov, visible=show_bldg_default)
+                )
+            if ms_feats:
+                ms_sampled = _sample_for_map(ms_feats, 4000)
+                ms_prov = ms_res.get("provenance") or bldg_prov
+                lbl = f"Buildings — Microsoft ML ({len(ms_feats):,})" + (f" [{len(ms_sampled):,} shown]" if len(ms_sampled) < len(ms_feats) else "")
+                overlays.append(
+                    generate_geojson_overlay("buildings_ms", lbl, "vector", "#7c3aed", ms_sampled, ms_prov, visible=show_bldg_default)
+                )
 
     if ("nearby_amenities" in reqs or "business_suitability" in reqs):
         if vector_res is not None:
@@ -363,7 +425,7 @@ def _run_region_pipeline(
                 poly,
                 raster_res,
                 roads=vector_res.roads if vector_res else None,
-                buildings=vector_res.buildings if vector_res else None,
+                buildings=fused_bldg_features if fused_bldg_features is not None else (vector_res.buildings if vector_res else None),
                 amenities=vector_res.amenities if vector_res else None,
             )
             ls_grid = ls_res.pop("susc_grid_4326", None)
@@ -454,7 +516,7 @@ def execute_analysis_sync(request: ExecuteRequest, job_id: str | None = None) ->
 
     cache_key = store.make_cache_key(
         {
-            "cache_version": "v6_persist_selection",
+            "cache_version": "v8_source_layers_and_visuals",
             "q": request.question,
             "sel": request.selection.model_dump(),
             "cmp": request.comparison_selection.model_dump() if request.comparison_selection else None,

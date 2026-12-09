@@ -32,6 +32,9 @@ export const apiClient = {
     jsonFetch<{
       models: Array<Record<string, unknown>>
       presets: ChennaiPreset[]
+      regions?: ChennaiPreset[]
+      region_scope_footnote?: string
+      basemap_policy?: string
       available_layers: Array<{ id: string; name: string; type: string }>
     }>(`${BASE_URL}/layers`),
 

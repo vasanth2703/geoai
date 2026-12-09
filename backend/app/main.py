@@ -47,7 +47,8 @@ async def rate_limit_middleware(request: Request, call_next):
     # Exempt read-only status/job polling GET requests from compute rate limiting
     if request.method == "GET":
         return await call_next(request)
-    client_ip = request.client.host if request.client else "unknown"
+    forwarded_for = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    client_ip = forwarded_for or (request.client.host if request.client else "unknown")
     now = time.time()
     q = _REQUEST_LOG[client_ip]
     while q and now - q[0] > 60.0:

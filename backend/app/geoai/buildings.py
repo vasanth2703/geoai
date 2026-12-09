@@ -15,10 +15,14 @@ def deduplicate_building_footprints(
     osm_buildings: list[dict[str, Any]],
     overture_buildings: list[dict[str, Any]],
     satellite_buildings: list[dict[str, Any]] | None = None,
+    ms_buildings: list[dict[str, Any]] | None = None,
     iou_threshold: float = 0.35,
 ) -> dict[str, Any]:
     """Merge multi-source building footprints without double-counting overlapping structures."""
-    merged_geoms: list[tuple[BaseGeometry, dict[str, Any]]] = []
+    merged_geoms: list[tuple[BaseGeometry, dict[str, Any], Any]] = []
+    # Spatial hash grid (~0.0005 deg ≈ 55m cells) for fast O(N) duplicate lookup
+    grid: dict[tuple[int, int], list[int]] = {}
+    cell_size = 0.0005
 
     def _add_source(features: list[dict[str, Any]], source_tag: str) -> int:
         added = 0
@@ -29,30 +33,44 @@ def deduplicate_building_footprints(
                 continue
             if g.is_empty or not g.is_valid:
                 continue
+            c = g.centroid
+            gx, gy = int(c.x // cell_size), int(c.y // cell_size)
+            candidate_indices: list[int] = []
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    candidate_indices.extend(grid.get((gx + dx, gy + dy), ()))
+
             duplicate = False
-            for existing_g, _ in merged_geoms:
+            for idx in candidate_indices:
+                existing_g, _, ex_c = merged_geoms[idx]
+                if c.distance(ex_c) < 0.00004:
+                    duplicate = True
+                    break
                 if not g.intersects(existing_g):
                     continue
                 inter_area = g.intersection(existing_g).area
                 union_area = g.union(existing_g).area
                 iou = (inter_area / union_area) if union_area > 0 else 0.0
-                if iou >= iou_threshold or g.centroid.distance(existing_g.centroid) < 0.00004:
+                if iou >= iou_threshold:
                     duplicate = True
                     break
             if not duplicate:
                 props = dict(feat.get("properties", {}))
                 props["dedup_source"] = source_tag
-                merged_geoms.append((g, props))
+                new_idx = len(merged_geoms)
+                merged_geoms.append((g, props, c))
+                grid.setdefault((gx, gy), []).append(new_idx)
                 added += 1
         return added
 
     osm_added = _add_source(osm_buildings, "osm")
     overture_added = _add_source(overture_buildings, "overture")
+    ms_added = _add_source(ms_buildings or [], "ms_buildings")
     sat_added = _add_source(satellite_buildings or [], "satellite_detection")
 
     total_area_m2 = 0.0
     features_out: list[dict[str, Any]] = []
-    for idx, (g, props) in enumerate(merged_geoms):
+    for idx, (g, props, _) in enumerate(merged_geoms):
         a_m2, _ = geodesic_area_and_perimeter(g)
         total_area_m2 += a_m2
         props["footprint_area_m2"] = round(a_m2, 1)
@@ -61,12 +79,13 @@ def deduplicate_building_footprints(
 
     return {
         "model_name": "building_fusion_dedup",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "building_count": len(features_out),
         "total_building_area_m2": round(total_area_m2, 1),
         "source_contributions": {
             "osm_unique": osm_added,
             "overture_unique": overture_added,
+            "ms_buildings_unique": ms_added,
             "satellite_unique": sat_added,
         },
         "features": features_out,
@@ -77,10 +96,11 @@ def infer_buildings_in_aoi(
     aoi_wgs84: BaseGeometry,
     osm_buildings: list[dict[str, Any]],
     overture_buildings: list[dict[str, Any]],
+    ms_buildings: list[dict[str, Any]] | None = None,
     ndbi: Any | None = None,
 ) -> dict[str, Any]:
     """Run deduplicated building count and density calculation for an AOI."""
-    dedup = deduplicate_building_footprints(osm_buildings, overture_buildings)
+    dedup = deduplicate_building_footprints(osm_buildings, overture_buildings, ms_buildings=ms_buildings)
     aoi_utm, epsg = project_to_utm(aoi_wgs84)
     aoi_area_km2 = max(aoi_utm.area / 1_000_000.0, 1e-6)
     density_per_km2 = dedup["building_count"] / aoi_area_km2

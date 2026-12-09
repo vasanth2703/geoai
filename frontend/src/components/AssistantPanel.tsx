@@ -131,6 +131,137 @@ function LandslideVisualSummary({ ls }: { ls: LandslideMetricsView }) {
   )
 }
 
+interface BuildingMetricsView {
+  building_count?: number
+  building_density_per_km2?: number
+  vector_built_coverage_pct?: number
+  satellite_ndbi_built_proxy_pct?: number | null
+  source_contributions?: {
+    osm_unique?: number
+    overture_unique?: number
+    ms_buildings_unique?: number
+  }
+}
+
+interface GeneralMetricsView {
+  building_density?: BuildingMetricsView
+  landcover?: { available?: boolean; class_percentages?: Record<string, number> }
+  elevation?: { available?: boolean; min_m?: number; mean_m?: number; max_m?: number }
+  slope?: { available?: boolean; mean_slope_deg?: number; max_slope_deg?: number }
+  road_accessibility?: { road_density_km_per_km2?: number; nearest_road_m?: number }
+  nearby_amenities?: {
+    schools?: { count?: number }
+    hospitals?: { count?: number }
+  }
+}
+
+function GeneralVisualSummary({ metrics }: { metrics?: Record<string, unknown> }) {
+  if (!metrics) return null
+  const m = metrics as GeneralMetricsView
+  const bldg = m.building_density
+  const lc = m.landcover?.available ? m.landcover.class_percentages : undefined
+  const elev = m.elevation?.available ? m.elevation : undefined
+  const slope = m.slope?.available ? m.slope : undefined
+  const road = m.road_accessibility
+  const fac = m.nearby_amenities
+
+  if (!bldg && !lc && !elev && !road) return null
+
+  const osmCnt = Number(bldg?.source_contributions?.osm_unique ?? 0)
+  const ovCnt = Number(bldg?.source_contributions?.overture_unique ?? 0)
+  const msCnt = Number(bldg?.source_contributions?.ms_buildings_unique ?? 0)
+  const contribTotal = Math.max(1, osmCnt + ovCnt + msCnt)
+
+  return (
+    <div className="mt-2.5 space-y-2.5 rounded-xl border border-slate-200 bg-white p-2.5 text-[11px]">
+      {bldg && bldg.building_count !== undefined && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-slate-800">Building Footprint Fusion Breakdown</span>
+            <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-800">
+              {Number(bldg.building_count).toLocaleString()} total
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 text-center">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
+              <p className="text-[10px] text-slate-500">Density</p>
+              <p className="text-xs font-bold text-slate-900">{bldg.building_density_per_km2}/km²</p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
+              <p className="text-[10px] text-slate-500">Footprint %</p>
+              <p className="text-xs font-bold text-slate-900">{bldg.vector_built_coverage_pct}%</p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
+              <p className="text-[10px] text-slate-500">NDBI Built</p>
+              <p className="text-xs font-bold text-slate-900">
+                {bldg.satellite_ndbi_built_proxy_pct != null ? `${bldg.satellite_ndbi_built_proxy_pct}%` : 'N/A'}
+              </p>
+            </div>
+          </div>
+
+          {osmCnt + ovCnt + msCnt > 0 && (
+            <div>
+              <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                {osmCnt > 0 && <div className="bg-teal-600" style={{ width: `${(osmCnt / contribTotal) * 100}%` }} title={`OSM: ${osmCnt}`} />}
+                {ovCnt > 0 && <div className="bg-sky-600" style={{ width: `${(ovCnt / contribTotal) * 100}%` }} title={`Overture: ${ovCnt}`} />}
+                {msCnt > 0 && <div className="bg-violet-600" style={{ width: `${(msCnt / contribTotal) * 100}%` }} title={`MS ML: ${msCnt}`} />}
+              </div>
+              <div className="mt-1 flex flex-wrap justify-between gap-2 text-[10px] text-slate-600">
+                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-teal-600" />OSM {osmCnt.toLocaleString()}</span>
+                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-sky-600" />Overture {ovCnt.toLocaleString()}</span>
+                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-violet-600" />MS ML {msCnt.toLocaleString()}</span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {lc && (
+        <div className="space-y-1 border-t border-slate-100 pt-2">
+          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Sentinel-2 Land Cover Mix</p>
+          <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+            <div className="bg-emerald-500" style={{ width: `${lc.vegetation ?? 0}%` }} />
+            <div className="bg-slate-600" style={{ width: `${lc.built_up ?? 0}%` }} />
+            <div className="bg-amber-400" style={{ width: `${lc.bare_land ?? 0}%` }} />
+            <div className="bg-sky-500" style={{ width: `${lc.water ?? 0}%` }} />
+          </div>
+          <div className="flex flex-wrap justify-between gap-2 text-[10px] text-slate-600">
+            <span>Veg {lc.vegetation ?? 0}%</span>
+            <span>Built {lc.built_up ?? 0}%</span>
+            <span>Bare {lc.bare_land ?? 0}%</span>
+            <span>Water {lc.water ?? 0}%</span>
+          </div>
+        </div>
+      )}
+
+      {(elev || slope || road || fac) && (
+        <div className="grid grid-cols-2 gap-1.5 border-t border-slate-100 pt-2 text-[10px]">
+          {elev && (
+            <div className="rounded-lg bg-slate-50 px-2 py-1 text-slate-700">
+              <span className="text-slate-500">Elevation:</span> <b>{elev.min_m}–{elev.max_m} m</b> (mean {elev.mean_m} m)
+            </div>
+          )}
+          {slope && (
+            <div className="rounded-lg bg-slate-50 px-2 py-1 text-slate-700">
+              <span className="text-slate-500">Slope:</span> <b>{slope.mean_slope_deg}°</b> avg (peak {slope.max_slope_deg}°)
+            </div>
+          )}
+          {road && (
+            <div className="rounded-lg bg-slate-50 px-2 py-1 text-slate-700">
+              <span className="text-slate-500">Roads:</span> <b>{road.road_density_km_per_km2} km/km²</b> (nearest {road.nearest_road_m} m)
+            </div>
+          )}
+          {fac && (
+            <div className="rounded-lg bg-slate-50 px-2 py-1 text-slate-700">
+              <span className="text-slate-500">Facilities:</span> <b>{fac.schools?.count ?? 0}</b> schools • <b>{fac.hospitals?.count ?? 0}</b> hospitals
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 const SUGGESTED_QUESTIONS = [
   'Assess landslide susceptibility, terrain drivers, and exposed roads/buildings.',
   'Is this a suitable location to buy a residential plot?',
@@ -354,7 +485,29 @@ export function AssistantPanel({
                   </div>
                 )}
 
+                {msg.role === 'assistant' && msg.result?.analysis_id && (
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="font-mono text-[9px] text-slate-400">
+                      {msg.result.analysis_id}
+                    </span>
+                    <a
+                      href={apiClient.getPdfReportUrl(msg.result.analysis_id)}
+                      target="_blank"
+                      rel="noreferrer"
+                      download={`geoai-report-${msg.result.analysis_id}.pdf`}
+                      title="Export response as PDF"
+                      aria-label="Export response as PDF"
+                      className="inline-flex items-center justify-center rounded-md p-1 text-slate-500 transition hover:bg-slate-200/80 hover:text-teal-700"
+                    >
+                      <FileDown className="h-3.5 w-3.5" />
+                    </a>
+                  </div>
+                )}
+
                 <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+                {!msg.ragCached && msg.result?.metrics && (
+                  <GeneralVisualSummary metrics={msg.result.metrics} />
+                )}
                 {!msg.ragCached && Boolean((msg.result?.metrics as Record<string, unknown> | undefined)?.landslide_susceptibility) && (
                   <LandslideVisualSummary
                     ls={(msg.result!.metrics as Record<string, unknown>).landslide_susceptibility as LandslideMetricsView}
@@ -409,6 +562,7 @@ export function AssistantPanel({
               <p className="text-slate-500">Run an analysis to view the structured report.</p>
             ) : (
               <>
+                <GeneralVisualSummary metrics={latestResult.metrics} />
                 {Boolean((latestResult.metrics as Record<string, unknown>)?.landslide_susceptibility) && (
                   <LandslideVisualSummary
                     ls={(latestResult.metrics as Record<string, unknown>).landslide_susceptibility as LandslideMetricsView}

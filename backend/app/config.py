@@ -63,7 +63,10 @@ class Settings(BaseSettings):
 
     max_analysis_area_km2: float = 100.0
     max_polygon_vertices: int = 500
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    restrict_to_target_regions: bool = False
+    auto_download_uncached_footprints: bool = True
+    enable_sam2_geotiff: bool = False
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,https://geoai.verditinn.com"
     rate_limit_per_minute: int = 60
 
     @property

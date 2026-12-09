@@ -87,6 +87,35 @@ class SpatialStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS imagery_ingestion_audit (
+                    audit_id TEXT PRIMARY KEY,
+                    owner_organization TEXT NOT NULL,
+                    ownership_attestation TEXT NOT NULL,
+                    capture_source TEXT NOT NULL,
+                    source_ref TEXT NOT NULL,
+                    sha256 TEXT,
+                    crs TEXT,
+                    compliant INTEGER NOT NULL,
+                    rejection_reason TEXT,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS precomputed_layers_meta (
+                    region_key TEXT NOT NULL,
+                    layer_name TEXT NOT NULL,
+                    feature_count INTEGER NOT NULL,
+                    source TEXT NOT NULL,
+                    observation_period TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (region_key, layer_name)
+                )
+                """
+            )
             conn.commit()
 
     def _init_postgres(self) -> None:
@@ -571,6 +600,208 @@ class SpatialStore:
                     (res_json, now, job_id),
                 )
                 conn.commit()
+
+    def record_imagery_audit(
+        self,
+        audit_id: str,
+        owner_organization: str,
+        ownership_attestation: str,
+        capture_source: str,
+        source_ref: str,
+        compliant: bool,
+        sha256: str | None = None,
+        crs: str | None = None,
+        rejection_reason: str | None = None,
+    ) -> None:
+        """Persist SAM 2 client-owned imagery guardrail audit logs to SQLite and Neon Postgres."""
+        now = datetime.now(timezone.utc).isoformat()
+        with sqlite3.connect(self._sqlite_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO imagery_ingestion_audit
+                (audit_id, owner_organization, ownership_attestation, capture_source, source_ref, sha256, crs, compliant, rejection_reason, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    audit_id,
+                    owner_organization,
+                    ownership_attestation,
+                    capture_source,
+                    source_ref,
+                    sha256,
+                    crs,
+                    1 if compliant else 0,
+                    rejection_reason,
+                    now,
+                ),
+            )
+            conn.commit()
+        if self._pg_engine is not None:
+            try:
+                with self._pg_engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            """
+                            INSERT INTO imagery_ingestion_audit
+                            (audit_id, owner_organization, ownership_attestation, capture_source, source_ref, sha256, crs, compliant, rejection_reason)
+                            VALUES (:audit_id, :owner_org, :att, :src, :ref, :sha, :crs, :comp, :reason)
+                            ON CONFLICT (audit_id) DO NOTHING
+                            """
+                        ),
+                        {
+                            "audit_id": audit_id,
+                            "owner_org": owner_organization,
+                            "att": ownership_attestation,
+                            "src": capture_source,
+                            "ref": source_ref,
+                            "sha": sha256,
+                            "crs": crs,
+                            "comp": compliant,
+                            "reason": rejection_reason,
+                        },
+                    )
+            except Exception:
+                pass
+
+    def save_precomputed_footprints(
+        self,
+        region_key: str,
+        layer_name: str,
+        features: list[dict[str, Any]],
+        source: str,
+        observation_period: str,
+    ) -> int:
+        """Persist region-clipped building/place footprints to Neon PostGIS precomputed_layers & local meta."""
+        now = datetime.now(timezone.utc).isoformat()
+        inserted = 0
+        if self._pg_engine is not None:
+            try:
+                with self._pg_engine.begin() as conn:
+                    conn.execute(
+                        text("DELETE FROM precomputed_layers WHERE city = :region AND layer_name = :layer"),
+                        {"region": region_key, "layer": layer_name},
+                    )
+                    batch: list[dict[str, Any]] = []
+                    for feat in features:
+                        geom = feat.get("geometry")
+                        if not geom:
+                            continue
+                        batch.append(
+                            {
+                                "city": region_key,
+                                "layer": layer_name,
+                                "props": json.dumps(feat.get("properties") or {}, default=str),
+                                "geom": json.dumps(geom),
+                                "source": source,
+                                "obs": observation_period,
+                            }
+                        )
+                    if batch:
+                        # Use JSONB set-based bulk insert (~2000 rows per SQL call) for fast Neon PostGIS writes
+                        chunk_size = 2000
+                        stmt = text(
+                            """
+                            INSERT INTO precomputed_layers (city, layer_name, properties, geom, source, observation_period)
+                            SELECT :city, :layer, r.props, ST_SetSRID(ST_GeomFromGeoJSON(r.geom), 4326), :source, :obs
+                            FROM jsonb_to_recordset(CAST(:rows_json AS jsonb)) AS r(props jsonb, geom text)
+                            """
+                        )
+                        for i in range(0, len(batch), chunk_size):
+                            chunk_payload = [
+                                {"props": json.loads(item["props"]), "geom": item["geom"]}
+                                for item in batch[i : i + chunk_size]
+                            ]
+                            conn.execute(
+                                stmt,
+                                {
+                                    "city": region_key,
+                                    "layer": layer_name,
+                                    "source": source,
+                                    "obs": observation_period,
+                                    "rows_json": json.dumps(chunk_payload),
+                                },
+                            )
+                        inserted = len(batch)
+            except Exception as exc:
+                self._pg_error = str(exc)
+
+        with sqlite3.connect(self._sqlite_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO precomputed_layers_meta (region_key, layer_name, feature_count, source, observation_period, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(region_key, layer_name) DO UPDATE SET
+                    feature_count = excluded.feature_count,
+                    source = excluded.source,
+                    observation_period = excluded.observation_period,
+                    updated_at = excluded.updated_at
+                """,
+                (region_key, layer_name, len(features), source, observation_period, now),
+            )
+            conn.commit()
+        return inserted if inserted > 0 else len(features)
+
+    def has_precomputed_region(self, region_key: str) -> bool:
+        """Return True if Neon PostGIS or local SQLite meta records precomputed footprints for region_key."""
+        if self._pg_engine is not None:
+            try:
+                with self._pg_engine.connect() as conn:
+                    row = conn.execute(
+                        text("SELECT 1 FROM precomputed_layers WHERE city = :region LIMIT 1"),
+                        {"region": region_key},
+                    ).fetchone()
+                    if row:
+                        return True
+            except Exception:
+                pass
+        with sqlite3.connect(self._sqlite_path) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM precomputed_layers_meta WHERE region_key = ? LIMIT 1",
+                (region_key,),
+            ).fetchone()
+            return row is not None
+
+    def query_precomputed_footprints(
+        self,
+        aoi_geojson: dict[str, Any],
+        layer_name: str,
+        region_key: str | None = None,
+        limit: int = 25000,
+    ) -> list[dict[str, Any]]:
+        """Query cached footprints from Neon PostGIS precomputed_layers intersecting the AOI."""
+        if self._pg_engine is None:
+            return []
+        try:
+            sql = """
+                SELECT properties, ST_AsGeoJSON(geom)
+                FROM precomputed_layers
+                WHERE layer_name = :layer
+                  AND (:region IS NULL OR city = :region)
+                  AND ST_Intersects(geom, ST_SetSRID(ST_GeomFromGeoJSON(:aoi), 4326))
+                LIMIT :lim
+            """
+            with self._pg_engine.connect() as conn:
+                rows = conn.execute(
+                    text(sql),
+                    {
+                        "layer": layer_name,
+                        "region": region_key,
+                        "aoi": json.dumps(aoi_geojson),
+                        "lim": limit,
+                    },
+                ).fetchall()
+            out: list[dict[str, Any]] = []
+            for props, geom_str in rows:
+                out.append(
+                    {
+                        "type": "Feature",
+                        "properties": props if isinstance(props, dict) else (json.loads(props) if props else {}),
+                        "geometry": json.loads(geom_str),
+                    }
+                )
+            return out
+        except Exception:
+            return []
 
 
 store = SpatialStore()

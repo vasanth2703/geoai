@@ -66,9 +66,9 @@ class OSMOverpassProvider(VectorDataProvider):
             clauses.append(f'way["natural"="water"]({wbbox});')
             clauses.append(f'way["waterway"]({wbbox});')
         joined = "\n          ".join(clauses)
-        out_stmt = "out center geom 600;" if (include_buildings and not (include_roads or include_amenities or include_water)) else "out center geom;"
+        out_stmt = "out center geom 5000;" if (include_buildings and not (include_roads or include_amenities or include_water)) else "out center geom;"
         return f"""
-        [out:json][timeout:10];
+        [out:json][timeout:15];
         (
           {joined}
         );

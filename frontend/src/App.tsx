@@ -30,6 +30,9 @@ export default function App() {
   const [appMode, setAppMode] = useState<AppMode>('auto')
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [presets, setPresets] = useState<ChennaiPreset[]>([])
+  const [regionScopeFootnote, setRegionScopeFootnote] = useState<string>(
+    'Region selection is focused on 5 pre-cached Indian target regions (Overture Maps ODbL + Microsoft ML Buildings CDLA-Permissive-2.0) in local & Neon DB storage. Esri & OSM tiles are visual-only.',
+  )
   const [recentJobs, setRecentJobs] = useState<RecentJobItem[]>([])
   const deletedJobIdsRef = useRef<Set<string>>(new Set())
 
@@ -49,7 +52,10 @@ export default function App() {
         apiClient.getRecentAnalyses(),
       ])
       setHealth(h)
-      setPresets(lp.presets)
+      setPresets(lp.regions ?? lp.presets)
+      if (lp.region_scope_footnote) {
+        setRegionScopeFootnote(lp.region_scope_footnote)
+      }
       setRecentJobs(sortJobsNewest(rec.items.filter((j) => !deletedJobIdsRef.current.has(j.job_id))))
     } catch {
       // Backend may still be booting
@@ -313,6 +319,7 @@ export default function App() {
           onComparisonChange={setComparisonSelection}
           overlays={overlays}
           presets={presets}
+          regionScopeFootnote={regionScopeFootnote}
           focusNonce={focusNonce}
         />
       </main>

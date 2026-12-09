@@ -3,16 +3,13 @@ import maplibregl from 'maplibre-gl'
 import * as turf from '@turf/turf'
 import {
   TerraDraw,
-  TerraDrawCircleMode,
   TerraDrawPointMode,
   TerraDrawPolygonMode,
-  TerraDrawRectangleMode,
   TerraDrawRenderMode,
   TerraDrawSelectMode,
 } from 'terra-draw'
 import { TerraDrawMapLibreGLAdapter } from 'terra-draw-maplibre-gl-adapter'
 import {
-  Circle,
   GitCompare,
   Globe,
   Map as MapIcon,
@@ -23,7 +20,6 @@ import {
   Plus,
   RotateCcw,
   Search,
-  Square,
   Trash2,
 } from 'lucide-react'
 import type { ChennaiPreset, GeoJSONGeometry, GeometrySelection, MapOverlayLayer, SelectionMode } from '../types/geoai'
@@ -35,10 +31,11 @@ interface MapWorkspaceProps {
   onComparisonChange: (sel: GeometrySelection | null) => void
   overlays: MapOverlayLayer[]
   presets: ChennaiPreset[]
+  regionScopeFootnote?: string
   focusNonce?: number
 }
 
-type DrawTool = 'select' | 'point' | 'circle' | 'rectangle' | 'polygon'
+type DrawTool = 'select' | 'point' | 'polygon'
 
 const BASEMAP_STYLE: maplibregl.StyleSpecification = {
   version: 8,
@@ -75,6 +72,7 @@ export function MapWorkspace({
   onComparisonChange,
   overlays,
   presets,
+  regionScopeFootnote,
   focusNonce = 0,
 }: MapWorkspaceProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -84,14 +82,15 @@ export function MapWorkspace({
 
   const [mapReady, setMapReady] = useState(false)
   const [basemap, setBasemap] = useState<'street' | 'satellite'>('street')
-  const [activeTool, setActiveTool] = useState<DrawTool>('rectangle')
+  const [selectedRegionId, setSelectedRegionId] = useState<string>('')
+  const [activeTool, setActiveTool] = useState<DrawTool>('polygon')
   const [pointRadiusM, setPointRadiusM] = useState<number>(1000)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchError, setSearchError] = useState<string | null>(null)
   const [searching, setSearching] = useState(false)
   const [compareMode, setCompareMode] = useState(false)
 
-  const syncSnapshotToParent = (draw: TerraDraw, currentTool: DrawTool, radiusM: number, isCompare: boolean) => {
+  const syncSnapshotToParent = (draw: TerraDraw, radiusM: number, isCompare: boolean) => {
     const snap = draw.getSnapshot()
     if (!snap || snap.length === 0) {
       if (!isCompare) onSelectionChange(null)
@@ -101,7 +100,6 @@ export function MapWorkspace({
     const geom = last.geometry as unknown as GeoJSONGeometry
     let mode: SelectionMode = 'polygon'
     if (geom.type === 'Point') mode = 'point'
-    else if (currentTool === 'circle' || last.properties?.mode === 'circle') mode = 'circle'
 
     const nextSel: GeometrySelection = {
       geometry: geom,
@@ -117,7 +115,6 @@ export function MapWorkspace({
 
   const compareModeRef = useRef(compareMode)
   const pointRadiusRef = useRef(pointRadiusM)
-  const activeToolRef = useRef(activeTool)
 
   useEffect(() => {
     compareModeRef.current = compareMode
@@ -126,10 +123,6 @@ export function MapWorkspace({
   useEffect(() => {
     pointRadiusRef.current = pointRadiusM
   }, [pointRadiusM])
-
-  useEffect(() => {
-    activeToolRef.current = activeTool
-  }, [activeTool])
 
   // Clear Terra Draw canvas if parent detaches selection
   useEffect(() => {
@@ -158,20 +151,6 @@ export function MapWorkspace({
         adapter,
         modes: [
           new TerraDrawPointMode(),
-          new TerraDrawCircleMode(),
-          new TerraDrawRectangleMode({
-            showCoordinatePoints: true,
-            styles: {
-              fillColor: '#14b8a6',
-              fillOpacity: 0.14,
-              outlineColor: '#0f766e',
-              outlineWidth: 2.5,
-              coordinatePointWidth: 5,
-              coordinatePointColor: '#0f766e',
-              coordinatePointOutlineColor: '#ffffff',
-              coordinatePointOutlineWidth: 1.5,
-            },
-          }),
           new TerraDrawPolygonMode({
             pointerDistance: 35,
             showCoordinatePoints: true,
@@ -195,23 +174,21 @@ export function MapWorkspace({
           new TerraDrawSelectMode({
             flags: {
               point: { feature: { draggable: true } },
-              circle: { feature: { draggable: true, coordinates: { midpoints: false, draggable: true, deletable: false } } },
-              rectangle: { feature: { draggable: true } },
               polygon: { feature: { draggable: true, coordinates: { midpoints: true, draggable: true, deletable: true } } },
             },
           }),
         ],
       })
       draw.start()
-      draw.setMode('rectangle')
+      draw.setMode('polygon')
       drawRef.current = draw
 
       draw.on('finish', () => {
-        syncSnapshotToParent(draw, activeToolRef.current, pointRadiusRef.current, compareModeRef.current)
+        syncSnapshotToParent(draw, pointRadiusRef.current, compareModeRef.current)
       })
       draw.on('change', (_ids, type) => {
         if (type === 'update' || type === 'delete') {
-          syncSnapshotToParent(draw, activeToolRef.current, pointRadiusRef.current, compareModeRef.current)
+          syncSnapshotToParent(draw, pointRadiusRef.current, compareModeRef.current)
         }
       })
 
@@ -521,6 +498,7 @@ export function MapWorkspace({
   }
 
   const handleApplyPreset = (preset: ChennaiPreset) => {
+    setSelectedRegionId(preset.id)
     mapRef.current?.flyTo({ center: preset.center, zoom: preset.zoom })
     if (drawRef.current) {
       drawRef.current.clear()
@@ -556,162 +534,172 @@ export function MapWorkspace({
     <div className="relative h-full w-full flex-1 bg-slate-100">
       <div ref={containerRef} className="h-full w-full" />
 
-      {/* Top Bar: Search + Chennai Presets */}
-      <div className="absolute left-3 right-3 top-3 z-10 flex flex-wrap items-center gap-2">
-        <form
-          onSubmit={handleSearch}
-          className="flex w-72 items-center rounded-xl border border-slate-200 bg-white/95 px-3 py-1.5 shadow-sm backdrop-blur"
-        >
-          <Search className="mr-2 h-4 w-4 text-slate-400" />
-          <input
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search place (e.g., Vagamon, Kerala or Chennai)..."
-            className="w-full bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
-          />
-          <button
-            type="submit"
-            disabled={searching}
-            className="ml-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-200"
-          >
-            {searching ? '...' : 'Go'}
-          </button>
-        </form>
-
-        {presets.length > 0 && (
-          <select
-            onChange={(e) => {
-              const p = presets.find((x) => x.id === e.target.value)
-              if (p) handleApplyPreset(p)
-            }}
-            defaultValue=""
-            className="rounded-xl border border-slate-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm outline-none backdrop-blur"
-          >
-            <option value="" disabled>
-              Load Study Area AOI...
-            </option>
-            {presets.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
+      {/* Non-overlapping Top Overlay Stack: Region Dropdown + Search + Footnote + Left/Right Toolbars */}
+      <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex flex-col gap-2">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+          {presets.length > 0 && (
+            <select
+              value={selectedRegionId}
+              onChange={(e) => {
+                const p = presets.find((x) => x.id === e.target.value)
+                if (p) handleApplyPreset(p)
+              }}
+              aria-label="Target Indian Region Selection"
+              className="max-w-sm rounded-xl border border-teal-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-800 shadow-sm outline-none backdrop-blur"
+            >
+              <option value="" disabled>
+                Select Target Region ({presets.length} Curated AOIs)...
               </option>
-            ))}
-          </select>
-        )}
+              {presets.map((p) => {
+                const isCached = Boolean(p.overture_cached || p.ms_buildings_cached || p.neon_cached)
+                return (
+                  <option key={p.id} value={p.id}>
+                    {p.name}{isCached ? ' • Cached' : ''}
+                  </option>
+                )
+              })}
+            </select>
+          )}
 
-        {(activeTool === 'polygon' || activeTool === 'rectangle') && !selection && (
-          <span className="rounded-xl border border-teal-200 bg-teal-50/95 px-2.5 py-1 text-[11px] font-medium text-teal-900 shadow-sm">
-            {activeTool === 'rectangle'
-              ? 'Click corner 1, then corner 2 to draw a box'
-              : 'Click vertices • Double-click, click amber start dot, or press Enter to close'}
-          </span>
-        )}
-
-        {searchError && (
-          <span className="rounded-lg bg-rose-50 px-2.5 py-1 text-xs text-rose-700 shadow-sm">
-            {searchError}
-          </span>
-        )}
-      </div>
-
-      {/* Left Floating Drawing Toolbar */}
-      <div className="absolute left-3 top-16 z-10 flex flex-col gap-1.5 rounded-xl border border-slate-200 bg-white/95 p-1.5 shadow-sm backdrop-blur">
-        {[
-          { id: 'rectangle' as DrawTool, label: 'Draw Box', icon: Square },
-          { id: 'polygon' as DrawTool, label: 'Draw Polygon', icon: Pentagon },
-          { id: 'circle' as DrawTool, label: 'Draw Circle', icon: Circle },
-          { id: 'point' as DrawTool, label: 'Select Point', icon: MapPin },
-          { id: 'select' as DrawTool, label: 'Edit Geometry', icon: MousePointer },
-        ].map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            onClick={() => handleToolSelect(id)}
-            title={label}
-            className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
-              activeTool === id
-                ? 'bg-teal-700 text-white shadow-sm'
-                : 'text-slate-700 hover:bg-slate-100'
-            }`}
+          <form
+            onSubmit={handleSearch}
+            className="flex w-64 items-center rounded-xl border border-slate-200 bg-white/95 px-3 py-1.5 shadow-sm backdrop-blur"
           >
-            <Icon className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">{label}</span>
-          </button>
-        ))}
+            <Search className="mr-2 h-4 w-4 text-slate-400" />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Jump map (auto-caches footprints)..."
+              className="w-full bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
+            />
+            <button
+              type="submit"
+              disabled={searching}
+              className="ml-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-200"
+            >
+              {searching ? '...' : 'Go'}
+            </button>
+          </form>
 
-        <div className="my-0.5 border-t border-slate-200" />
+          {activeTool === 'polygon' && !selection && (
+            <span className="rounded-xl border border-teal-200 bg-teal-50/95 px-2.5 py-1 text-[11px] font-medium text-teal-900 shadow-sm">
+              Click vertices • Double-click, click amber start dot, or press Enter to close
+            </span>
+          )}
 
-        <button
-          onClick={() => setCompareMode((v) => !v)}
-          title="Select a second region to compare"
-          className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
-            compareMode ? 'bg-violet-600 text-white' : 'text-slate-700 hover:bg-slate-100'
-          }`}
-        >
-          <GitCompare className="h-3.5 w-3.5" />
-          <span className="hidden xl:inline">{compareMode ? 'Setting B' : 'Compare B'}</span>
-        </button>
-
-        <button
-          onClick={handleClear}
-          title="Clear selection"
-          className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-          <span className="hidden xl:inline">Clear</span>
-        </button>
-      </div>
-
-      {/* Point Radius Configurator */}
-      {(activeTool === 'point' || selection?.selection_mode === 'point') && (
-        <div className="absolute left-3 top-[330px] z-10 w-52 rounded-xl border border-slate-200 bg-white/95 p-2.5 shadow-sm backdrop-blur">
-          <div className="flex items-center justify-between text-[11px] font-medium text-slate-700">
-            <span>Point Analysis Radius</span>
-            <span className="text-teal-700">{pointRadiusM} m</span>
-          </div>
-          <input
-            type="range"
-            min={250}
-            max={5000}
-            step={250}
-            value={pointRadiusM}
-            onChange={(e) => setPointRadiusM(Number(e.target.value))}
-            className="mt-1.5 w-full accent-teal-700"
-          />
+          {searchError && (
+            <span className="rounded-lg bg-rose-50 px-2.5 py-1 text-xs text-rose-700 shadow-sm">
+              {searchError}
+            </span>
+          )}
         </div>
-      )}
 
-      {/* Right Floating Map Controls */}
-      <div className="absolute right-3 top-16 z-10 flex flex-col gap-1.5">
-        <button
-          onClick={handleToggleBasemap}
-          title="Toggle Street / Satellite Basemap"
-          className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/95 px-2.5 py-2 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50"
-        >
-          {basemap === 'street' ? <Globe className="h-3.5 w-3.5 text-teal-700" /> : <MapIcon className="h-3.5 w-3.5 text-teal-700" />}
-          <span>{basemap === 'street' ? 'Satellite' : 'Street'}</span>
-        </button>
+        {regionScopeFootnote && (
+          <p className="pointer-events-auto w-fit max-w-4xl rounded-lg border border-slate-200/80 bg-white/90 px-2.5 py-1 text-[10px] leading-snug text-slate-600 shadow-sm backdrop-blur">
+            <span className="font-semibold text-teal-800">Scope Note:</span> {regionScopeFootnote}
+          </p>
+        )}
 
-        <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white/95 shadow-sm">
-          <button
-            onClick={() => mapRef.current?.zoomIn()}
-            className="p-2 text-slate-700 hover:bg-slate-100"
-            title="Zoom in"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            onClick={() => mapRef.current?.zoomOut()}
-            className="border-t border-slate-100 p-2 text-slate-700 hover:bg-slate-100"
-            title="Zoom out"
-          >
-            <Minus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            onClick={handleResetView}
-            className="border-t border-slate-100 p-2 text-slate-700 hover:bg-slate-100"
-            title="Reset map view"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
+        {/* Toolbars flow cleanly below top search + footnote so text is never covered */}
+        <div className="flex items-start justify-between pt-0.5">
+          <div className="pointer-events-auto flex flex-col gap-2">
+            <div className="flex flex-col gap-1.5 rounded-xl border border-slate-200 bg-white/95 p-1.5 shadow-sm backdrop-blur">
+              {[
+                { id: 'polygon' as DrawTool, label: 'Draw Polygon', icon: Pentagon },
+                { id: 'point' as DrawTool, label: 'Select Point', icon: MapPin },
+                { id: 'select' as DrawTool, label: 'Edit Geometry', icon: MousePointer },
+              ].map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  onClick={() => handleToolSelect(id)}
+                  title={label}
+                  className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                    activeTool === id
+                      ? 'bg-teal-700 text-white shadow-sm'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span className="hidden xl:inline">{label}</span>
+                </button>
+              ))}
+
+              <div className="my-0.5 border-t border-slate-200" />
+
+              <button
+                onClick={() => setCompareMode((v) => !v)}
+                title="Select a second region to compare"
+                className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                  compareMode ? 'bg-violet-600 text-white' : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <GitCompare className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">{compareMode ? 'Setting B' : 'Compare B'}</span>
+              </button>
+
+              <button
+                onClick={handleClear}
+                title="Clear selection"
+                className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">Clear</span>
+              </button>
+            </div>
+
+            {(activeTool === 'point' || selection?.selection_mode === 'point') && (
+              <div className="w-52 rounded-xl border border-slate-200 bg-white/95 p-2.5 shadow-sm backdrop-blur">
+                <div className="flex items-center justify-between text-[11px] font-medium text-slate-700">
+                  <span>Point Analysis Radius</span>
+                  <span className="text-teal-700">{pointRadiusM} m</span>
+                </div>
+                <input
+                  type="range"
+                  min={250}
+                  max={5000}
+                  step={250}
+                  value={pointRadiusM}
+                  onChange={(e) => setPointRadiusM(Number(e.target.value))}
+                  className="mt-1.5 w-full accent-teal-700"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="pointer-events-auto flex flex-col gap-1.5">
+            <button
+              onClick={handleToggleBasemap}
+              title="Toggle Street (OSM) / Satellite (Esri World Imagery) — Visual UI Display Only (Never Scraped or Fed to ML)"
+              className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/95 px-2.5 py-2 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+            >
+              {basemap === 'street' ? <Globe className="h-3.5 w-3.5 text-teal-700" /> : <MapIcon className="h-3.5 w-3.5 text-teal-700" />}
+              <span>{basemap === 'street' ? 'Satellite' : 'Street'}</span>
+            </button>
+
+            <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white/95 shadow-sm">
+              <button
+                onClick={() => mapRef.current?.zoomIn()}
+                className="p-2 text-slate-700 hover:bg-slate-100"
+                title="Zoom in"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => mapRef.current?.zoomOut()}
+                className="border-t border-slate-100 p-2 text-slate-700 hover:bg-slate-100"
+                title="Zoom out"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={handleResetView}
+                className="border-t border-slate-100 p-2 text-slate-700 hover:bg-slate-100"
+                title="Reset map view"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -733,7 +721,7 @@ export function MapWorkspace({
           </div>
         ) : (
           <p className="text-[11px] text-slate-600">
-            Use <b>Draw Box</b> (2 clicks), <b>Polygon</b>, <b>Circle</b>, or load a <b>Study Area AOI</b> above.
+            Use <b>Draw Polygon</b>, <b>Select Point</b>, or choose a <b>Target Region</b> above.
           </p>
         )}
       </div>

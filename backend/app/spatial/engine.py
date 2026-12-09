@@ -54,10 +54,11 @@ def count_buildings(
     aoi_wgs84: BaseGeometry,
     osm_buildings: list[dict[str, Any]],
     overture_buildings: list[dict[str, Any]] | None = None,
+    ms_buildings: list[dict[str, Any]] | None = None,
     ndbi: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """3. Count deduplicated building footprints within the AOI."""
-    res = infer_buildings_in_aoi(aoi_wgs84, osm_buildings, overture_buildings or [], ndbi=ndbi)
+    res = infer_buildings_in_aoi(aoi_wgs84, osm_buildings, overture_buildings or [], ms_buildings=ms_buildings or [], ndbi=ndbi)
     return {
         "analysis": "building_count",
         "count": res["building_count"],
@@ -72,12 +73,13 @@ def calculate_building_density(
     aoi_wgs84: BaseGeometry,
     osm_buildings: list[dict[str, Any]],
     overture_buildings: list[dict[str, Any]] | None = None,
+    ms_buildings: list[dict[str, Any]] | None = None,
     ndbi: np.ndarray | None = None,
     source_label: str = "OpenStreetMap",
     data_timestamp: str | None = None,
 ) -> dict[str, Any]:
     """4. Calculate building density (buildings/km²) and built-up footprint coverage."""
-    res = infer_buildings_in_aoi(aoi_wgs84, osm_buildings, overture_buildings or [], ndbi=ndbi)
+    res = infer_buildings_in_aoi(aoi_wgs84, osm_buildings, overture_buildings or [], ms_buildings=ms_buildings or [], ndbi=ndbi)
     return {
         "analysis": "building_density",
         "aoi_area_km2": res["aoi_area_km2"],
@@ -86,6 +88,7 @@ def calculate_building_density(
         "building_density_per_km2": res["building_density_per_km2"],
         "vector_built_coverage_pct": res["vector_built_coverage_pct"],
         "satellite_ndbi_built_proxy_pct": res["satellite_ndbi_built_proxy_pct"],
+        "source_contributions": res["source_contributions"],
         "source": source_label,
         "data_timestamp": data_timestamp or datetime.now(timezone.utc).isoformat(),
         "features": res["features"],

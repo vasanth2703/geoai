@@ -8,11 +8,11 @@ All models are registered in `backend/app/geoai/registry.py` with explicit versi
 - **Architecture:** `scikit-learn` Random Forest (`n_estimators=40`, `max_depth=6`) fitted on deterministic physical spectral/SAR class prototypes.
 - **Validation & Limitations:** **Not trained on field-surveyed Chennai ground-truth polygons**; serves as a transparent baseline classifier. Seasonal fallow land or turbid marsh water can overlap spectrally with bare soil.
 
-## 2. `building_fusion_dedup` (v0.1.0)
-- **Task:** Multi-source Building Footprint Integration & Density Calculation.
-- **Inputs:** AOI geometry (projected to local UTM via `pyproj`), OSM buildings, Overture buildings, optional NDBI built-up proxy.
-- **Method:** Spatial matching using `IoU >= 0.35` and centroid distance `< 0.00004°` (~4.5 m) to prevent double-counting overlapping footprints.
-- **Limitations:** Does not run an aerial/drone YOLO/Mask R-CNN detector in CPU mode; density depends on vector footprint completeness where Overture/OSM coverage is partial.
+## 2. `building_fusion_dedup` (v0.2.0)
+- **Task:** Multi-source Building Footprint Integration & Spatial Deduplication.
+- **Inputs:** AOI geometry (projected to local UTM via `pyproj`), OSM buildings, Overture buildings (`ODbL`), Microsoft Global ML Building Footprints (`CDLA-Permissive-2.0`), optional Sentinel-2 NDBI built-up proxy.
+- **Method:** Spatial hash-grid matching using `IoU >= 0.35` and centroid distance `< 0.00004°` (~4.5 m) to prevent double-counting overlapping footprints across all sources.
+- **Compliance & Limitations:** Visual basemaps (Esri World Imagery & OSM raster tiles) are strictly excluded from ML ingestion (`compliance.py`). Any future `SAM 2` GeoTIFF detector is gated (`sam2_guardrail.py`) to strictly verified client-owned orthophotos.
 
 ## 3. `waterbody_sar_optical` (v0.1.0)
 - **Task:** Surface Water-Associated Land-Cover Detection.

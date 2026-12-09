@@ -132,10 +132,16 @@ export interface ChatMessage {
 export interface ChennaiPreset {
   id: string
   name: string
+  state?: string
   center: [number, number]
   zoom: number
+  bbox_wgs84?: [number, number, number, number]
   description: string
   sample_polygon: GeoJSONGeometry
+  overture_cached?: boolean
+  ms_buildings_cached?: boolean
+  neon_cached?: boolean
+  cached_counts?: Record<string, number>
 }
 
 export interface SavedLocationItem {

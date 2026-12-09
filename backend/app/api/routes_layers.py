@@ -1,4 +1,4 @@
-"""Data layers, model registry, regional test presets, and health endpoints."""
+"""Data layers, model registry, curated Indian regions, and health endpoints."""
 
 from __future__ import annotations
 
@@ -9,63 +9,12 @@ from fastapi import APIRouter
 from app.config import settings
 from app.db.store import store
 from app.geoai.registry import registry
+from app.spatial.regions import REGION_SCOPE_FOOTNOTE, TARGET_INDIAN_REGIONS, list_regions_with_cache_status
 
 router = APIRouter(prefix="/api", tags=["System & Layers"])
 
-
-CHENNAI_PRESETS = [
-    {
-        "id": "vagamon_kerala",
-        "name": "Vagamon, Kerala: 2018 Landslide Study AOI",
-        "center": [76.8900, 9.6900],
-        "zoom": 12,
-        "description": "Western Ghats steep escarpments & road corridors (calibrated Vagamon 2018 landslide inventory domain).",
-        "sample_polygon": {
-            "type": "Polygon",
-            "coordinates": [[
-                [76.845, 9.655],
-                [76.935, 9.655],
-                [76.935, 9.735],
-                [76.845, 9.735],
-                [76.845, 9.655],
-            ]],
-        },
-    },
-    {
-        "id": "pallikaranai_medavakkam",
-        "name": "South Chennai: Medavakkam – Pallikaranai",
-        "center": [80.2025, 12.9225],
-        "zoom": 13,
-        "description": "Marshland fringe, rapid residential growth, and monsoon flood sensitivity corridor.",
-        "sample_polygon": {
-            "type": "Polygon",
-            "coordinates": [[
-                [80.188, 12.912],
-                [80.214, 12.912],
-                [80.214, 12.934],
-                [80.188, 12.934],
-                [80.188, 12.912],
-            ]],
-        },
-    },
-    {
-        "id": "perumbakkam_sholinganallur",
-        "name": "South Chennai: Perumbakkam – Sholinganallur (OMR)",
-        "center": [80.2110, 12.9030],
-        "zoom": 13,
-        "description": "High-density IT corridor, retail demand, and lake-buffer proximity.",
-        "sample_polygon": {
-            "type": "Polygon",
-            "coordinates": [[
-                [80.192, 12.895],
-                [80.228, 12.895],
-                [80.228, 12.912],
-                [80.192, 12.912],
-                [80.192, 12.895],
-            ]],
-        },
-    },
-]
+# Preserved symbol alias for existing tests and compatibility
+CHENNAI_PRESETS = TARGET_INDIAN_REGIONS
 
 
 @router.get("/health")
@@ -81,11 +30,17 @@ def health_check() -> dict[str, Any]:
 
 @router.get("/layers")
 def list_layers_and_models() -> dict[str, Any]:
+    regions = list_regions_with_cache_status(settings.geoai_cache_dir)
+    for r in regions:
+        r["neon_cached"] = store.has_precomputed_region(r["id"])
     return {
         "models": registry.list_models(),
-        "presets": CHENNAI_PRESETS,
+        "presets": regions,
+        "regions": regions,
+        "region_scope_footnote": REGION_SCOPE_FOOTNOTE,
+        "basemap_policy": "Esri World Imagery & OpenStreetMap tiles are strictly UI display-only layers.",
         "available_layers": [
-            {"id": "buildings", "name": "Buildings (OSM + Overture)", "type": "vector"},
+            {"id": "buildings", "name": "Buildings (OSM + Overture + MS ML)", "type": "vector"},
             {"id": "amenities", "name": "Schools, Hospitals, Pharmacies & Shops", "type": "vector"},
             {"id": "waterbodies", "name": "Waterbodies & Drainage Channels", "type": "vector"},
             {"id": "roads", "name": "Road Network", "type": "vector"},

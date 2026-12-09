@@ -67,3 +67,16 @@ CREATE TABLE IF NOT EXISTS conversation_sessions (
     messages_json JSONB NOT NULL DEFAULT '[]'::jsonb,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS imagery_ingestion_audit (
+    audit_id TEXT PRIMARY KEY,
+    owner_organization TEXT NOT NULL,
+    ownership_attestation TEXT NOT NULL,
+    capture_source TEXT NOT NULL,
+    source_ref TEXT NOT NULL,
+    sha256 TEXT,
+    crs TEXT,
+    compliant BOOLEAN NOT NULL,
+    rejection_reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

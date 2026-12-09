@@ -224,3 +224,147 @@ def test_conversation_id_spatial_rag_followup_without_region():
     assert client.get(f"/api/analysis/{job_id}").status_code == 404
     recent_ids = [item["job_id"] for item in client.get("/api/analysis/recent").json()["items"]]
     assert job_id not in recent_ids
+
+
+def test_curated_regions_footnote_and_sam2_guardrail_routes(tmp_path):
+    r_layers = client.get("/api/layers")
+    assert r_layers.status_code == 200
+    layers_data = r_layers.json()
+    assert 3 <= len(layers_data["regions"]) <= 5
+    assert "region_scope_footnote" in layers_data and layers_data["region_scope_footnote"]
+    assert "basemap_policy" in layers_data
+
+    # SAM 2 validation rejects restricted basemap URL with HTTP 403
+    r_bad = client.post(
+        "/api/spatial/sam2/validate-geotiff",
+        json={
+            "ownership_attestation": "CLIENT_OWNED",
+            "attestation_accepted": True,
+            "owner_organization": "Test Org",
+            "capture_source": "drone_orthophoto",
+            "geotiff_path": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/1/2/3",
+        },
+    )
+    assert r_bad.status_code == 403
+
+    # SAM 2 validation accepts clean client-owned GeoTIFF & detect returns 501 when SAM2 weights disabled
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    tif_path = tmp_path / "client_site.tif"
+    with rasterio.open(
+        tif_path,
+        "w",
+        driver="GTiff",
+        height=16,
+        width=16,
+        count=1,
+        dtype="uint8",
+        crs="EPSG:32643",
+        transform=from_origin(700000.0, 1070000.0, 0.5, 0.5),
+    ) as dst:
+        dst.write(np.ones((1, 16, 16), dtype=np.uint8))
+
+    payload = {
+        "ownership_attestation": "CLIENT_OWNED",
+        "attestation_accepted": True,
+        "owner_organization": "Verified Client",
+        "capture_source": "drone_orthophoto",
+        "geotiff_path": str(tif_path),
+    }
+    r_ok = client.post("/api/spatial/sam2/validate-geotiff", json=payload)
+    assert r_ok.status_code == 200
+    assert r_ok.json()["compliant"] is True
+
+    r_det = client.post("/api/spatial/sam2/detect", json=payload)
+    assert r_det.status_code == 501
+
+
+def test_overture_fallback_works_when_osm_overpass_fails(monkeypatch):
+    from app.providers.osm_overpass import OSMOverpassProvider
+
+    def _boom(*args, **kwargs):
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    monkeypatch.setattr(OSMOverpassProvider, "fetch_region_vectors", _boom)
+
+    nilgiris_sel = {
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [[[76.765, 11.320], [76.835, 11.320], [76.835, 11.380], [76.765, 11.380], [76.765, 11.320]]],
+        },
+        "radius_m": 1500,
+        "selection_mode": "polygon",
+        "label": "Nilgiris Fallback Test",
+    }
+    r_exec = client.post(
+        "/api/analysis/execute?sync=true",
+        json={
+            "question": "number of buildings in this region?",
+            "selection": nilgiris_sel,
+            "mode_override": "live",
+        },
+    )
+    assert r_exec.status_code == 200
+    result = r_exec.json()["result"]
+    bldg = result["metrics"]["building_density"]
+    assert bldg["building_count"] > 20000
+    assert bldg["building_density_per_km2"] > 0
+    assert "partial_source_note" in bldg
+    ov_layer = [o for o in result["overlays"] if o["id"] == "buildings_overture"]
+    assert len(ov_layer) == 1
+    assert len(ov_layer[0]["geojson"]["features"]) > 350
+
+
+def test_uncached_outside_region_auto_downloads_and_reuses_cache(tmp_path, monkeypatch):
+    from shapely.geometry import box
+    from app.providers.overture import OvertureMapsProvider
+    from app.providers.ms_buildings import MicrosoftBuildingsProvider
+
+    monkeypatch.setattr("app.providers.overture.settings.geoai_cache_dir", str(tmp_path))
+    monkeypatch.setattr("app.providers.ms_buildings.settings.geoai_cache_dir", str(tmp_path))
+    monkeypatch.setattr("app.db.store.store._pg_engine", None)
+
+    calls = {"ov": 0, "ms": 0}
+
+    def _fake_ov(bbox, include_places=True, max_features=25000):
+        calls["ov"] += 1
+        feat = {
+            "type": "Feature",
+            "properties": {"id": "munnar_ov_1", "source": "Overture"},
+            "geometry": {"type": "Polygon", "coordinates": [[[77.055, 10.085], [77.056, 10.085], [77.056, 10.086], [77.055, 10.086], [77.055, 10.085]]]},
+        }
+        return [feat], [], "Mock Overture Live"
+
+    def _fake_ms(bbox, cache_dir=None, max_features=25000):
+        calls["ms"] += 1
+        feat = {
+            "type": "Feature",
+            "properties": {"id": "munnar_ms_1", "source": "Microsoft ML"},
+            "geometry": {"type": "Polygon", "coordinates": [[[77.057, 10.087], [77.058, 10.087], [77.058, 10.088], [77.057, 10.088], [77.057, 10.087]]]},
+        }
+        return [feat], "Mock MS Live"
+
+    monkeypatch.setattr("app.providers.overture.fetch_overture_bbox", _fake_ov)
+    monkeypatch.setattr("app.providers.ms_buildings.fetch_ms_buildings_bbox", _fake_ms)
+
+    munnar_outer = box(77.05, 10.08, 77.07, 10.10)
+    munnar_inner = box(77.052, 10.082, 77.065, 10.095)
+
+    ov_provider = OvertureMapsProvider()
+    ms_provider = MicrosoftBuildingsProvider()
+
+    # Query 1: uncached outside region triggers automatic download
+    r1_ov = ov_provider.fetch_buildings_and_places(munnar_outer)
+    r1_ms = ms_provider.fetch_buildings(munnar_outer)
+    assert r1_ov["available"] is True and len(r1_ov["buildings"]) == 1
+    assert r1_ms["available"] is True and len(r1_ms["buildings"]) == 1
+    assert calls == {"ov": 1, "ms": 1}
+
+    # Query 2: overlapping sub-polygon reuses auto-downloaded local cache with zero extra downloads
+    r2_ov = ov_provider.fetch_buildings_and_places(munnar_inner)
+    r2_ms = ms_provider.fetch_buildings(munnar_inner)
+    assert len(r2_ov["buildings"]) == 1
+    assert len(r2_ms["buildings"]) == 1
+    assert calls == {"ov": 1, "ms": 1}

@@ -17,6 +17,7 @@ from app.config import settings
 from app.db.store import store
 from app.schemas.analysis import AnalysisResult, ExecuteRequest, JobStatusResponse, PlanRequest
 from app.schemas.geometry import GeometrySelection
+from app.spatial.regions import match_target_region
 
 router = APIRouter(prefix="/api/analysis", tags=["Analysis"])
 
@@ -36,6 +37,16 @@ def plan_analysis(req: PlanRequest) -> dict[str, Any]:
 
 @router.post("/execute")
 def execute_analysis(req: ExecuteRequest, sync: bool = Query(default=False)) -> dict[str, Any]:
+    if settings.restrict_to_target_regions:
+        poly = req.selection.to_analysis_polygon()
+        if match_target_region(poly) is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Query geometry lies outside the 5 pre-cached target Indian regions. "
+                    "Select a region from the dropdown or disable restrict_to_target_regions."
+                ),
+            )
     if sync:
         job_id = f"job_{uuid.uuid4().hex[:10]}"
         result = execute_analysis_sync(req, job_id=job_id)
