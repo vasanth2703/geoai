@@ -122,5 +122,13 @@ def test_full_spatial_engine_pipeline_with_demo_data():
     assert ls["model_name"] == "landslide_rf_susceptibility"
     assert ls["within_vagamon_training_domain"] is False
     assert "uncalibrated" in ls["transferability_note"].lower()
+
+    # Verify version-independent JSON forest matches sklearn pkl predictions closely
+    from app.geoai.landslide import _get_landslide_forest, _get_landslide_rf, _predict_forest_json
+    forest = _get_landslide_forest()
+    rf = _get_landslide_rf()
+    assert forest is not None and rf is not None
+    x_sample = np.array([[900.0, 22.0, 0.2, -0.5, 0.01, -0.01, 120.0]], dtype=np.float32)
+    assert abs(float(_predict_forest_json(x_sample, forest)[0]) - float(rf.predict_proba(x_sample)[0, 1])) < 1e-5
     ls_ov = generate_raster_image_overlay("raster_landslide", "Landslide", "#dc2626", ls["susc_grid_4326"], MEDAVAKKAM_POLY.bounds, "landslide", 0.0, 1.0, sat.provenance)
     assert ls_ov.image_data_url is not None and ls_ov.image_data_url.startswith(("data:image/webp;base64,", "data:image/png;base64,"))

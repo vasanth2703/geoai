@@ -64,6 +64,22 @@ def main() -> None:
     final_rf.fit(X_mat, y)
 
     joblib.dump(final_rf, out_dir / "landslide_rf.pkl")
+    trees = []
+    for est in final_rf.estimators_:
+        t = est.tree_
+        vals = t.value[:, 0, :]
+        totals = np.maximum(vals.sum(axis=1), 1e-12)
+        trees.append({
+            "left": t.children_left.tolist(),
+            "right": t.children_right.tolist(),
+            "feat": t.feature.tolist(),
+            "thresh": [round(float(x), 7) for x in t.threshold.tolist()],
+            "prob": [round(float(x), 6) for x in (vals[:, 1] / totals).tolist()],
+        })
+    (out_dir / "landslide_rf_forest.json").write_text(
+        json.dumps({"n_estimators": len(trees), "trees": trees}, separators=(",", ":")),
+        encoding="utf-8",
+    )
     meta = {
         "model_name": "vagamon_landslide_rf",
         "version": "0.1.0",

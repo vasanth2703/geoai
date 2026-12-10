@@ -24,13 +24,50 @@ from app.schemas.analysis import DataProvenance
 from app.schemas.geometry import utm_epsg_for_lon_lat
 
 _ARTIFACTS_DIR = Path(__file__).resolve().parent / "artifacts"
+_FOREST_PATH = _ARTIFACTS_DIR / "landslide_rf_forest.json"
 _MODEL_PATH = _ARTIFACTS_DIR / "landslide_rf.pkl"
 _META_PATH = _ARTIFACTS_DIR / "landslide_rf_meta.json"
 
+_LANDSLIDE_FOREST: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] | None = None
 _LANDSLIDE_RF: Any = None
 _LANDSLIDE_META: dict[str, Any] = (
     json.loads(_META_PATH.read_text(encoding="utf-8")) if _META_PATH.exists() else {}
 )
+
+
+def _get_landslide_forest() -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] | None:
+    """Load version-independent JSON decision forest (immune to scikit-learn/Cython ABI breaks)."""
+    global _LANDSLIDE_FOREST
+    if _LANDSLIDE_FOREST is None and _FOREST_PATH.exists():
+        raw = json.loads(_FOREST_PATH.read_text(encoding="utf-8"))
+        _LANDSLIDE_FOREST = [
+            (
+                np.asarray(t["left"], dtype=np.int32),
+                np.asarray(t["right"], dtype=np.int32),
+                np.asarray(t["feat"], dtype=np.int16),
+                np.asarray(t["thresh"], dtype=np.float32),
+                np.asarray(t["prob"], dtype=np.float32),
+            )
+            for t in raw["trees"]
+        ]
+    return _LANDSLIDE_FOREST
+
+
+def _predict_forest_json(X: np.ndarray, forest: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]) -> np.ndarray:
+    """Evaluate Random Forest class-1 probabilities using pure NumPy vector tree traversal."""
+    acc = np.zeros(X.shape[0], dtype=np.float64)
+    for left, right, feat, thresh, prob in forest:
+        node = np.zeros(X.shape[0], dtype=np.int32)
+        while True:
+            f = feat[node]
+            active = f >= 0
+            if not np.any(active):
+                break
+            idx = np.where(active)[0]
+            go_left = X[idx, f[idx]] <= thresh[node[idx]]
+            node[idx] = np.where(go_left, left[node[idx]], right[node[idx]])
+        acc += prob[node]
+    return (acc / max(len(forest), 1)).astype(np.float32)
 
 
 def _get_landslide_rf() -> Any:
@@ -152,7 +189,8 @@ def infer_landslide_susceptibility(
     dem_utm_res_m: float | None = None,
 ) -> dict[str, Any]:
     """Run calibrated Vagamon Random Forest landslide prediction & infrastructure impact assessment."""
-    if _get_landslide_rf() is None:
+    forest = _get_landslide_forest()
+    if forest is None and _get_landslide_rf() is None:
         return {"available": False, "error": "Landslide Random Forest model artifact missing."}
 
     dem_utm, utm_transform, utm_epsg, res_m = _build_utm_dem_grid(
@@ -212,9 +250,12 @@ def infer_landslide_susceptibility(
     valid_mask = np.all(np.isfinite(flat), axis=1)
     probs = np.zeros(flat.shape[0], dtype=np.float32)
     if np.any(valid_mask):
-        rf_model = _get_landslide_rf()
-        if rf_model is not None:
-            probs[valid_mask] = rf_model.predict_proba(flat[valid_mask])[:, 1].astype(np.float32)
+        if forest is not None:
+            probs[valid_mask] = _predict_forest_json(flat[valid_mask], forest)
+        else:
+            rf_model = _get_landslide_rf()
+            if rf_model is not None:
+                probs[valid_mask] = rf_model.predict_proba(flat[valid_mask])[:, 1].astype(np.float32)
     susc_utm = probs.reshape(h, w)
 
     # Mask outside drawn AOI polygon in UTM for accurate area/impact reporting
