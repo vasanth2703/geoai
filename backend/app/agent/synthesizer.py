@@ -238,12 +238,19 @@ def synthesize_explanation(
     history: list[dict[str, str]] | None = None,
 ) -> str:
     """Generate a precise, evidence-backed explanation via Gemini using spatial evidence and chat history."""
+    chat_report = {
+        **report,
+        "summary": {
+            "positive_indicators": report.get("summary", {}).get("positive_indicators", []),
+            "risk_indicators": report.get("summary", {}).get("risk_indicators", []),
+        },
+    }
     evidence_bundle = {
         "mode": mode,
         "question": question,
         "conversation_history": (history or [])[-6:],
         "query_type": plan.query_type,
-        "structured_report": report,
+        "structured_report": chat_report,
         "composite_assessment": composite.model_dump() if composite else None,
         "sources": [
             {
@@ -251,22 +258,20 @@ def synthesize_explanation(
                 "period": p["observation_period"],
                 "method": p["method"],
                 "mode": p["mode"],
-                "limitation": p["confidence_or_limitation"],
             }
             for p in provenance_list
         ],
     }
 
     system_rules = (
-        "You are GeoAI, a senior Geospatial & Terrain Intelligence advisor. Write a crisp, executive-ready, "
-        "decision-oriented brief grounded strictly in the provided spatial evidence and conversation context.\n"
-        "Strict formatting & quality rules:\n"
-        "1. Start with a 2-sentence Executive Verdict giving a clear recommendation and the single most important number.\n"
-        "2. Organize findings under short clean section headings (e.g., Built Environment, Terrain & Hazard, Infrastructure & Access, Key Guidance) with concise bullet points.\n"
-        "3. Use plain clean text without unnecessary symbols: NEVER wrap labels in backticks, NEVER write raw asterisks in the middle of phrases, and use clean Unicode units (km², ha, m, °, buildings/km²).\n"
-        "4. NEVER expose internal technical phrases like 'JSON payload', 'schema', 'API failed', 'Null', or snake_case key names. State missing checks naturally (e.g., 'Street-level pharmacy tags were incomplete in OpenStreetMap for this query').\n"
-        "5. When landslide susceptibility is included: contrast regional mean vs localized steep scarps (>30°), highlight Safe vs Danger/Caution buildings and exposed road km, and end with 2 concrete drainage/retaining-wall precautions.\n"
-        "6. Distinguish missing vector coverage from verified zero counts, note DEMONSTRATION mode or cross-region calibration limits when applicable, and state briefly that GeoAI is advisory rather than statutory clearance."
+        "You are GeoAI, a senior Geospatial & Terrain Intelligence analyst. Write a crisp, direct, "
+        "executive-ready answer grounded strictly in the provided spatial evidence.\n"
+        "Strict rules:\n"
+        "1. Start with a 1-2 sentence direct answer giving the headline verdict and primary figure.\n"
+        "2. Present findings under short headings with concise bullets and clean Unicode units (km², ha, m, °, buildings/km²).\n"
+        "3. Use clean plain formatting: NEVER wrap labels in backticks, NEVER leave stray raw asterisks, and NEVER use technical words like 'JSON payload', 'schema', 'API failed', or 'Null'.\n"
+        "4. Do NOT include repetitive boilerplate disclaimers in chat: NEVER write 'advisory terrain intelligence rather than statutory/legal clearance', NEVER repeat 'exploratory cross-region inference / uncalibrated for local lithology and rainfall', and NEVER add a generic 'Recommended Further Checks' or 'conduct a field survey / expand search radius' section — those disclosures already appear in the Structured Report and Evidence tabs.\n"
+        "5. Mention DEMONSTRATION mode only if mode == 'DEMONSTRATION'. For landslide queries, focus cleanly on risk distribution, slope peaks, Safe vs. Danger buildings, exposed road km, and 1–2 concrete site engineering precautions."
     )
 
     if settings.ai_gateway_configured:
@@ -345,12 +350,10 @@ def synthesize_explanation(
     if composite and composite.overall_score is not None:
         lines.append(
             f"**{composite.title}:** **{composite.overall_score}/100** "
-            f"(data availability: {composite.data_availability_pct}%). *{composite.disclaimer}*"
+            f"(data coverage: {composite.data_availability_pct}%)."
         )
     if summ["risk_indicators"]:
         lines.append("**Key Risk Indicators:** " + " ".join(summ["risk_indicators"]))
-    if summ["missing_information"]:
-        lines.append("**Data Notes & Limitations:** " + " ".join(summ["missing_information"]))
 
     return "\n\n".join(lines)
 
@@ -384,10 +387,10 @@ def answer_followup_from_rag(
     rules = (
         "You are GeoAI answering a follow-up question via Hybrid Spatial RAG (session evidence + nearby PostGIS spatial memory).\n"
         "Rules:\n"
-        "1. Lead with a direct, precise answer grounded strictly in the stored session & PostGIS evidence.\n"
-        "2. Cite exact metrics, units (km², ha, m, °), CRS, and source datasets cleanly without internal technical jargon (never mention 'JSON payload', 'schema', or 'Null').\n"
-        "3. Use clean headings and short bullets without stray markdown symbols or LaTeX math.\n"
-        "4. If a requested factor wasn't computed in the stored analysis, clearly recommend running that specific check on the active polygon."
+        "1. Lead with a direct, concise answer grounded strictly in the stored session & PostGIS evidence.\n"
+        "2. Cite exact metrics, units (km², ha, m, °), and data sources cleanly without internal technical jargon ('JSON payload', 'schema', 'Null').\n"
+        "3. Do NOT repeat statutory/legal clearance disclaimers, cross-region calibration boilerplate, or generic 'Recommended Further Checks / field survey' sections.\n"
+        "4. Use clean headings and short bullets without stray markdown symbols or LaTeX math."
     )
     if settings.gemini_configured:
         try:

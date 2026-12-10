@@ -551,7 +551,7 @@ def execute_analysis_sync(request: ExecuteRequest, job_id: str | None = None) ->
 
     cache_key = store.make_cache_key(
         {
-            "cache_version": "v9_webp_rag_unique_titles",
+            "cache_version": "v10_clean_chat_synthesis",
             "q": request.question,
             "sel": request.selection.model_dump(),
             "cmp": request.comparison_selection.model_dump() if request.comparison_selection else None,
