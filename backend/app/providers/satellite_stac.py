@@ -51,18 +51,19 @@ class PlanetaryComputerSTACProvider(SatelliteDataProvider):
     @staticmethod
     def _read_cog_window(href: str, bbox_4326: tuple[float, float, float, float], size: int) -> np.ndarray:
         signed_href = planetary_computer.sign(href)
-        with rasterio.open(signed_href) as src:
-            src_bounds = transform_bounds("EPSG:4326", src.crs, *bbox_4326)
-            win = window_from_bounds(*src_bounds, transform=src.transform)
-            arr = src.read(
-                1,
-                window=win,
-                out_shape=(size, size),
-                resampling=Resampling.bilinear,
-                boundless=True,
-                fill_value=0,
-            )
-            return arr.astype(np.float32)
+        with rasterio.Env(GDAL_CACHEMAX=16, GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR"):
+            with rasterio.open(signed_href) as src:
+                src_bounds = transform_bounds("EPSG:4326", src.crs, *bbox_4326)
+                win = window_from_bounds(*src_bounds, transform=src.transform)
+                arr = src.read(
+                    1,
+                    window=win,
+                    out_shape=(size, size),
+                    resampling=Resampling.bilinear,
+                    boundless=True,
+                    fill_value=0,
+                )
+                return arr.astype(np.float32)
 
     def fetch_optical_and_terrain(
         self, polygon_wgs84: BaseGeometry, start_year: int, end_year: int
@@ -164,16 +165,17 @@ class PlanetaryComputerSTACProvider(SatelliteDataProvider):
                 dem_utm_transform = from_bounds(ux0, uy0, ux1, uy1, w_utm, h_utm)
                 dem_utm_res_m = float(res_m)
                 signed_dem = planetary_computer.sign(dem_item.assets["data"].href)
-                with rasterio.open(signed_dem) as dem_src:
-                    with WarpedVRT(
-                        dem_src,
-                        crs=f"EPSG:{dem_utm_epsg}",
-                        transform=dem_utm_transform,
-                        width=w_utm,
-                        height=h_utm,
-                        resampling=Resampling.bilinear,
-                    ) as vrt:
-                        dem_utm_30m = vrt.read(1).astype(np.float32)
+                with rasterio.Env(GDAL_CACHEMAX=16, GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR"):
+                    with rasterio.open(signed_dem) as dem_src:
+                        with WarpedVRT(
+                            dem_src,
+                            crs=f"EPSG:{dem_utm_epsg}",
+                            transform=dem_utm_transform,
+                            width=w_utm,
+                            height=h_utm,
+                            resampling=Resampling.bilinear,
+                        ) as vrt:
+                            dem_utm_30m = vrt.read(1).astype(np.float32)
             except Exception:
                 dem_utm_30m = None
 

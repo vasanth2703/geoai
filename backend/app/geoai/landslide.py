@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import joblib
 import numpy as np
 import rasterio
 from pyproj import Transformer
@@ -28,10 +27,19 @@ _ARTIFACTS_DIR = Path(__file__).resolve().parent / "artifacts"
 _MODEL_PATH = _ARTIFACTS_DIR / "landslide_rf.pkl"
 _META_PATH = _ARTIFACTS_DIR / "landslide_rf_meta.json"
 
-_LANDSLIDE_RF = joblib.load(_MODEL_PATH) if _MODEL_PATH.exists() else None
+_LANDSLIDE_RF: Any = None
 _LANDSLIDE_META: dict[str, Any] = (
     json.loads(_META_PATH.read_text(encoding="utf-8")) if _META_PATH.exists() else {}
 )
+
+
+def _get_landslide_rf() -> Any:
+    global _LANDSLIDE_RF
+    if _LANDSLIDE_RF is None and _MODEL_PATH.exists():
+        import joblib
+
+        _LANDSLIDE_RF = joblib.load(_MODEL_PATH)
+    return _LANDSLIDE_RF
 
 
 def aspect_to_north_east(aspect_deg: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -144,7 +152,7 @@ def infer_landslide_susceptibility(
     dem_utm_res_m: float | None = None,
 ) -> dict[str, Any]:
     """Run calibrated Vagamon Random Forest landslide prediction & infrastructure impact assessment."""
-    if _LANDSLIDE_RF is None:
+    if _get_landslide_rf() is None:
         return {"available": False, "error": "Landslide Random Forest model artifact missing."}
 
     dem_utm, utm_transform, utm_epsg, res_m = _build_utm_dem_grid(
@@ -204,7 +212,9 @@ def infer_landslide_susceptibility(
     valid_mask = np.all(np.isfinite(flat), axis=1)
     probs = np.zeros(flat.shape[0], dtype=np.float32)
     if np.any(valid_mask):
-        probs[valid_mask] = _LANDSLIDE_RF.predict_proba(flat[valid_mask])[:, 1].astype(np.float32)
+        rf_model = _get_landslide_rf()
+        if rf_model is not None:
+            probs[valid_mask] = rf_model.predict_proba(flat[valid_mask])[:, 1].astype(np.float32)
     susc_utm = probs.reshape(h, w)
 
     # Mask outside drawn AOI polygon in UTM for accurate area/impact reporting

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 import * as turf from '@turf/turf'
 import {
   AlertTriangle,
@@ -28,6 +28,84 @@ interface AssistantPanelProps {
   latestResult: AnalysisResult | null
   isRunning: boolean
   onSendQuestion: (question: string, regionBadge?: string) => void
+}
+
+function renderInlineRichText(line: string) {
+  // Parse **bold** and `highlight` spans without exposing raw markdown symbols
+  const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
+  return tokens.map((tok, idx) => {
+    if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-900">
+          {tok.slice(2, -2)}
+        </strong>
+      )
+    }
+    if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
+      return (
+        <span key={idx} className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px] text-slate-800">
+          {tok.slice(1, -1)}
+        </span>
+      )
+    }
+    return tok
+  })
+}
+
+function FormattedResponse({ text, isUser }: { text: string; isUser: boolean }) {
+  if (isUser) {
+    return <div className="whitespace-pre-wrap leading-relaxed">{text}</div>
+  }
+  const lines = text.split(/\r?\n/)
+  const elements: ReactNode[] = []
+  let bullets: string[] = []
+
+  const flushBullets = (keyPrefix: string) => {
+    if (bullets.length === 0) return
+    elements.push(
+      <ul key={`${keyPrefix}_ul`} className="my-1.5 space-y-1 pl-4 text-slate-700 list-disc marker:text-teal-600">
+        {bullets.map((item, i) => (
+          <li key={i} className="leading-relaxed">
+            {renderInlineRichText(item)}
+          </li>
+        ))}
+      </ul>,
+    )
+    bullets = []
+  }
+
+  lines.forEach((rawLine, idx) => {
+    const trimmed = rawLine.trim()
+    if (!trimmed) {
+      flushBullets(`empty_${idx}`)
+      return
+    }
+    const bulletMatch = trimmed.match(/^(?:[-*•]|\d+\.)\s+(.*)$/)
+    if (bulletMatch) {
+      bullets.push(bulletMatch[1])
+      return
+    }
+    flushBullets(`line_${idx}`)
+
+    const headingMatch = trimmed.match(/^#{1,4}\s+(.*)$/)
+    if (headingMatch) {
+      elements.push(
+        <h4 key={idx} className="mt-2.5 mb-1 text-[11px] font-semibold uppercase tracking-wide text-teal-800">
+          {headingMatch[1].replace(/\*\*/g, '')}
+        </h4>,
+      )
+      return
+    }
+
+    elements.push(
+      <p key={idx} className="my-1 leading-relaxed text-slate-800">
+        {renderInlineRichText(trimmed)}
+      </p>,
+    )
+  })
+  flushBullets('end')
+
+  return <div className="space-y-0.5 text-xs">{elements}</div>
 }
 
 interface LandslideMetricsView {
@@ -504,7 +582,7 @@ export function AssistantPanel({
                   </div>
                 )}
 
-                <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+                <FormattedResponse text={msg.text} isUser={msg.role === 'user'} />
                 {!msg.ragCached && msg.result?.metrics && (
                   <GeneralVisualSummary metrics={msg.result.metrics} />
                 )}

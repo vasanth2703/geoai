@@ -111,7 +111,7 @@ def test_full_spatial_engine_pipeline_with_demo_data():
     r_band[0:4, 0:4] = 0.04
     r_band[8:12, 8:12] = 0.25
     rgb_ov = generate_rgb_image_overlay("rgb", "RGB", "#0ea5e9", r_band, r_band, r_band, MEDAVAKKAM_POLY.bounds, sat.provenance)
-    assert rgb_ov.image_data_url is not None and rgb_ov.image_data_url.startswith("data:image/png;base64,")
+    assert rgb_ov.image_data_url is not None and rgb_ov.image_data_url.startswith(("data:image/webp;base64,", "data:image/png;base64,"))
 
     water_ov = generate_raster_image_overlay("water", "Water", "#0284c7", sat.bands["water_prob_end"], MEDAVAKKAM_POLY.bounds, "water", 0.0, 1.0, sat.provenance)
     assert water_ov.category == "raster_image" and water_ov.image_bounds is not None
@@ -123,4 +123,4 @@ def test_full_spatial_engine_pipeline_with_demo_data():
     assert ls["within_vagamon_training_domain"] is False
     assert "uncalibrated" in ls["transferability_note"].lower()
     ls_ov = generate_raster_image_overlay("raster_landslide", "Landslide", "#dc2626", ls["susc_grid_4326"], MEDAVAKKAM_POLY.bounds, "landslide", 0.0, 1.0, sat.provenance)
-    assert ls_ov.image_data_url is not None and ls_ov.image_data_url.startswith("data:image/png;base64,")
+    assert ls_ov.image_data_url is not None and ls_ov.image_data_url.startswith(("data:image/webp;base64,", "data:image/png;base64,"))

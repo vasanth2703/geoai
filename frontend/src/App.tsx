@@ -280,10 +280,19 @@ export default function App() {
     }
     try {
       await apiClient.deleteAnalysisJob(jobId)
+      await refreshLists()
     } catch {
-      // Keep UI consistent even if job existed only in one store
+      // Keep UI updated; retry list sync cleanly
     }
-    refreshLists()
+  }
+
+  const handleRenameRecentJob = async (jobId: string, title: string) => {
+    setRecentJobs((prev) => prev.map((j) => (j.job_id === jobId ? { ...j, title } : j)))
+    try {
+      await apiClient.renameAnalysisJob(jobId, title)
+    } catch {
+      await refreshLists()
+    }
   }
 
   const handleNewAnalysis = () => {
@@ -303,6 +312,7 @@ export default function App() {
         onNewAnalysis={handleNewAnalysis}
         recentJobs={recentJobs}
         onSelectRecentJob={handleSelectRecentJob}
+        onRenameRecentJob={handleRenameRecentJob}
         onDeleteRecentJob={handleDeleteRecentJob}
         overlays={overlays}
         onToggleOverlay={handleToggleOverlay}

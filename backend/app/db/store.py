@@ -46,6 +46,7 @@ class SpatialStore:
                     progress_pct INTEGER NOT NULL,
                     current_stage TEXT NOT NULL,
                     stages_json TEXT NOT NULL,
+                    title TEXT,
                     question TEXT NOT NULL,
                     result_json TEXT,
                     error TEXT,
@@ -54,6 +55,9 @@ class SpatialStore:
                 )
                 """
             )
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(analysis_jobs)").fetchall()]
+            if "title" not in cols:
+                conn.execute("ALTER TABLE analysis_jobs ADD COLUMN title TEXT")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS saved_locations (
@@ -119,24 +123,49 @@ class SpatialStore:
             conn.commit()
 
     def _init_postgres(self) -> None:
-        """Per neon-postgres skill: run DDL/migrations on direct (unpooled) URL, queries on pooled URL."""
+        """Per neon-postgres skill: check schema cleanly first, run DDL on direct URL only when needed."""
         try:
-            direct_url = settings.database_url_unpooled.strip() or settings.database_url.strip()
-            migration_engine = create_engine(_normalize_pg_url(direct_url), pool_pre_ping=True, connect_args={"connect_timeout": 15})
-            sql_file = Path(__file__).with_name("init_postgis.sql")
-            ddl = sql_file.read_text(encoding="utf-8")
-            with migration_engine.begin() as conn:
-                for stmt in [s.strip() for s in ddl.split(";") if s.strip()]:
-                    conn.execute(text(stmt))
-            migration_engine.dispose()
-
             self._pg_engine = create_engine(
                 _normalize_pg_url(settings.database_url.strip()),
                 pool_pre_ping=True,
                 pool_size=5,
                 max_overflow=5,
-                connect_args={"connect_timeout": 15},
+                pool_recycle=180,
+                pool_timeout=10,
+                connect_args={"connect_timeout": 8},
             )
+            needs_migration = True
+            try:
+                with self._pg_engine.connect() as conn:
+                    has_title = conn.execute(
+                        text(
+                            "SELECT 1 FROM information_schema.columns "
+                            "WHERE table_name = 'analysis_jobs' AND column_name = 'title' LIMIT 1"
+                        )
+                    ).fetchone()
+                    has_audit = conn.execute(
+                        text("SELECT to_regclass('public.imagery_ingestion_audit')")
+                    ).scalar()
+                    if has_title and has_audit:
+                        needs_migration = False
+            except Exception:
+                needs_migration = True
+
+            if needs_migration:
+                direct_url = settings.database_url_unpooled.strip() or settings.database_url.strip()
+                migration_engine = create_engine(
+                    _normalize_pg_url(direct_url),
+                    pool_pre_ping=True,
+                    connect_args={"connect_timeout": 10},
+                )
+                sql_file = Path(__file__).with_name("init_postgis.sql")
+                ddl = sql_file.read_text(encoding="utf-8")
+                with migration_engine.begin() as conn:
+                    conn.execute(text("SET LOCAL lock_timeout = '4s'"))
+                    for stmt in [s.strip() for s in ddl.split(";") if s.strip()]:
+                        conn.execute(text(stmt))
+                migration_engine.dispose()
+
             self._pg_error = None
         except Exception as exc:
             self._pg_engine = None
@@ -200,6 +229,7 @@ class SpatialStore:
         result: dict[str, Any] | None = None,
         error: str | None = None,
         geometry_geojson: dict[str, Any] | None = None,
+        title: str | None = None,
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
         stages_json = json.dumps(stages)
@@ -207,18 +237,19 @@ class SpatialStore:
         with sqlite3.connect(self._sqlite_path) as conn:
             conn.execute(
                 """
-                INSERT INTO analysis_jobs (job_id, status, progress_pct, current_stage, stages_json, question, result_json, error, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO analysis_jobs (job_id, status, progress_pct, current_stage, stages_json, title, question, result_json, error, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     status = excluded.status,
                     progress_pct = excluded.progress_pct,
                     current_stage = excluded.current_stage,
                     stages_json = excluded.stages_json,
+                    title = COALESCE(excluded.title, analysis_jobs.title),
                     result_json = COALESCE(excluded.result_json, analysis_jobs.result_json),
                     error = excluded.error,
                     updated_at = excluded.updated_at
                 """,
-                (job_id, status, progress_pct, current_stage, stages_json, question, result_json, error, now, now),
+                (job_id, status, progress_pct, current_stage, stages_json, title, question, result_json, error, now, now),
             )
             conn.commit()
 
@@ -229,14 +260,15 @@ class SpatialStore:
                     conn.execute(
                         text(
                             """
-                            INSERT INTO analysis_jobs (job_id, status, progress_pct, current_stage, question, selection_geom, result_json, error)
-                            VALUES (:job_id, :status, :progress_pct, :current_stage, :question,
+                            INSERT INTO analysis_jobs (job_id, status, progress_pct, current_stage, title, question, selection_geom, result_json, error)
+                            VALUES (:job_id, :status, :progress_pct, :current_stage, :title, :question,
                                     CASE WHEN CAST(:geom AS text) IS NULL THEN NULL ELSE ST_SetSRID(ST_GeomFromGeoJSON(CAST(:geom AS text)), 4326) END,
                                     CAST(:result_json AS jsonb), :error)
                             ON CONFLICT (job_id) DO UPDATE SET
                                 status = EXCLUDED.status,
                                 progress_pct = EXCLUDED.progress_pct,
                                 current_stage = EXCLUDED.current_stage,
+                                title = COALESCE(EXCLUDED.title, analysis_jobs.title),
                                 result_json = COALESCE(EXCLUDED.result_json, analysis_jobs.result_json),
                                 error = EXCLUDED.error,
                                 updated_at = NOW()
@@ -247,44 +279,24 @@ class SpatialStore:
                             "status": status,
                             "progress_pct": progress_pct,
                             "current_stage": current_stage,
+                            "title": title,
                             "question": question,
                             "geom": geom_str,
                             "result_json": result_json,
                             "error": error,
                         },
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                self._pg_error = str(exc)
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
-        with sqlite3.connect(self._sqlite_path) as conn:
-            row = conn.execute(
-                """
-                SELECT job_id, status, progress_pct, current_stage, stages_json, question, result_json, error, created_at, updated_at
-                FROM analysis_jobs WHERE job_id = ?
-                """,
-                (job_id,),
-            ).fetchone()
-            if row:
-                return {
-                    "job_id": row[0],
-                    "status": row[1],
-                    "progress_pct": row[2],
-                    "current_stage": row[3],
-                    "stages": json.loads(row[4]),
-                    "question": row[5],
-                    "result": json.loads(row[6]) if row[6] else None,
-                    "error": row[7],
-                    "created_at": row[8],
-                    "updated_at": row[9],
-                }
         if self._pg_engine is not None:
             try:
                 with self._pg_engine.connect() as conn:
                     pg_row = conn.execute(
                         text(
                             """
-                            SELECT job_id, status, progress_pct, current_stage, question, result_json, error,
+                            SELECT job_id, status, progress_pct, current_stage, COALESCE(title, question), question, result_json, error,
                                    created_at::text, updated_at::text
                             FROM analysis_jobs WHERE job_id = :jid
                             """
@@ -298,24 +310,59 @@ class SpatialStore:
                             "progress_pct": pg_row[2],
                             "current_stage": pg_row[3],
                             "stages": [],
-                            "question": pg_row[4],
-                            "result": pg_row[5],
-                            "error": pg_row[6],
-                            "created_at": pg_row[7],
-                            "updated_at": pg_row[8],
+                            "title": pg_row[4],
+                            "question": pg_row[5],
+                            "result": pg_row[6],
+                            "error": pg_row[7],
+                            "created_at": pg_row[8],
+                            "updated_at": pg_row[9],
                         }
-            except Exception:
-                pass
+            except Exception as exc:
+                self._pg_error = str(exc)
+        with sqlite3.connect(self._sqlite_path) as conn:
+            row = conn.execute(
+                """
+                SELECT job_id, status, progress_pct, current_stage, stages_json, COALESCE(title, question), question, result_json, error, created_at, updated_at
+                FROM analysis_jobs WHERE job_id = ?
+                """,
+                (job_id,),
+            ).fetchone()
+            if row:
+                return {
+                    "job_id": row[0],
+                    "status": row[1],
+                    "progress_pct": row[2],
+                    "current_stage": row[3],
+                    "stages": json.loads(row[4]),
+                    "title": row[5],
+                    "question": row[6],
+                    "result": json.loads(row[7]) if row[7] else None,
+                    "error": row[8],
+                    "created_at": row[9],
+                    "updated_at": row[10],
+                }
         return None
 
     def list_recent_jobs(self, limit: int = 15) -> list[dict[str, Any]]:
         if self._pg_engine is not None:
             try:
-                with self._pg_engine.connect() as conn:
+                with self._pg_engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE analysis_jobs
+                            SET status = 'failed',
+                                current_stage = 'Interrupted (server restart / timeout)',
+                                error = COALESCE(error, 'Execution interrupted before completion.')
+                            WHERE status IN ('queued', 'running')
+                              AND updated_at < NOW() - INTERVAL '10 minutes'
+                            """
+                        )
+                    )
                     pg_rows = conn.execute(
                         text(
                             """
-                            SELECT job_id, status, progress_pct, current_stage, question, created_at::text
+                            SELECT job_id, status, progress_pct, current_stage, COALESCE(title, question), question, created_at::text
                             FROM analysis_jobs
                             ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC
                             LIMIT :lim
@@ -329,17 +376,18 @@ class SpatialStore:
                         "status": r[1],
                         "progress_pct": r[2],
                         "current_stage": r[3],
-                        "question": r[4],
-                        "created_at": r[5],
+                        "title": r[4],
+                        "question": r[5],
+                        "created_at": r[6],
                     }
                     for r in pg_rows
                 ]
-            except Exception:
-                pass
+            except Exception as exc:
+                self._pg_error = str(exc)
         with sqlite3.connect(self._sqlite_path) as conn:
             rows = conn.execute(
                 """
-                SELECT job_id, status, progress_pct, current_stage, question, created_at
+                SELECT job_id, status, progress_pct, current_stage, COALESCE(title, question), question, created_at
                 FROM analysis_jobs ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC LIMIT ?
                 """,
                 (limit,),
@@ -350,14 +398,40 @@ class SpatialStore:
                 "status": r[1],
                 "progress_pct": r[2],
                 "current_stage": r[3],
-                "question": r[4],
-                "created_at": r[5],
+                "title": r[4],
+                "question": r[5],
+                "created_at": r[6],
             }
             for r in rows
         ]
 
+    def rename_job(self, job_id: str, new_title: str) -> bool:
+        """Rename an analysis/conversation entry in both SQLite and Neon Postgres."""
+        clean_title = new_title.strip()[:160]
+        if not clean_title:
+            return False
+        updated = False
+        with sqlite3.connect(self._sqlite_path) as conn:
+            cur = conn.execute(
+                "UPDATE analysis_jobs SET title = ?, updated_at = ? WHERE job_id = ?",
+                (clean_title, datetime.now(timezone.utc).isoformat(), job_id),
+            )
+            conn.commit()
+            updated = cur.rowcount > 0
+        if self._pg_engine is not None:
+            try:
+                with self._pg_engine.begin() as conn:
+                    pg_cur = conn.execute(
+                        text("UPDATE analysis_jobs SET title = :t, updated_at = NOW() WHERE job_id = :jid"),
+                        {"t": clean_title, "jid": job_id},
+                    )
+                    updated = updated or (pg_cur.rowcount > 0)
+            except Exception as exc:
+                self._pg_error = str(exc)
+        return updated
+
     def delete_job(self, job_id: str) -> bool:
-        """Delete an analysis job and any matching conversation session from both SQLite and Neon Postgres."""
+        """Delete an analysis job, linked conversation session, and RAG evidence from SQLite & Neon."""
         deleted = False
         with sqlite3.connect(self._sqlite_path) as conn:
             cur = conn.execute("DELETE FROM analysis_jobs WHERE job_id = ?", (job_id,))
@@ -368,7 +442,16 @@ class SpatialStore:
             try:
                 with self._pg_engine.begin() as conn:
                     pg_cur = conn.execute(text("DELETE FROM analysis_jobs WHERE job_id = :jid"), {"jid": job_id})
-                    conn.execute(text("DELETE FROM conversation_sessions WHERE latest_job_id = :jid"), {"jid": job_id})
+                    conn.execute(
+                        text(
+                            """
+                            DELETE FROM conversation_sessions
+                            WHERE latest_job_id = :jid OR latest_result_json->>'analysis_id' = :jid
+                            """
+                        ),
+                        {"jid": job_id},
+                    )
+                    conn.execute(text("DELETE FROM spatial_rag_evidence WHERE id = :jid"), {"jid": job_id})
                     deleted = deleted or (pg_cur.rowcount > 0)
             except Exception as exc:
                 self._pg_error = str(exc)
@@ -428,24 +511,7 @@ class SpatialStore:
         ]
 
     def get_conversation_session(self, conversation_id: str) -> dict[str, Any] | None:
-        """Retrieve stored Spatial RAG session memory for a conversation_id."""
-        with sqlite3.connect(self._sqlite_path) as conn:
-            row = conn.execute(
-                """
-                SELECT conversation_id, latest_job_id, latest_selection_json, latest_result_json, messages_json, updated_at
-                FROM conversation_sessions WHERE conversation_id = ?
-                """,
-                (conversation_id,),
-            ).fetchone()
-        if row:
-            return {
-                "conversation_id": row[0],
-                "latest_job_id": row[1],
-                "latest_selection": json.loads(row[2]) if row[2] else None,
-                "latest_result": json.loads(row[3]) if row[3] else None,
-                "messages": json.loads(row[4]) if row[4] else [],
-                "updated_at": row[5],
-            }
+        """Retrieve stored Spatial RAG session memory (Neon Postgres primary, SQLite fallback)."""
         if self._pg_engine is not None:
             try:
                 with self._pg_engine.connect() as conn:
@@ -467,12 +533,54 @@ class SpatialStore:
                             "messages": pg_row[4] or [],
                             "updated_at": str(pg_row[5]),
                         }
-            except Exception:
-                pass
+            except Exception as exc:
+                self._pg_error = str(exc)
+        with sqlite3.connect(self._sqlite_path) as conn:
+            row = conn.execute(
+                """
+                SELECT conversation_id, latest_job_id, latest_selection_json, latest_result_json, messages_json, updated_at
+                FROM conversation_sessions WHERE conversation_id = ?
+                """,
+                (conversation_id,),
+            ).fetchone()
+        if row:
+            return {
+                "conversation_id": row[0],
+                "latest_job_id": row[1],
+                "latest_selection": json.loads(row[2]) if row[2] else None,
+                "latest_result": json.loads(row[3]) if row[3] else None,
+                "messages": json.loads(row[4]) if row[4] else [],
+                "updated_at": row[5],
+            }
         return None
 
     def get_conversation_by_job_id(self, job_id: str) -> dict[str, Any] | None:
-        """Look up the most recent conversation session linked to a job_id."""
+        """Look up the most recent conversation session linked to a job_id (Neon Postgres primary)."""
+        if self._pg_engine is not None:
+            try:
+                with self._pg_engine.connect() as conn:
+                    pg_row = conn.execute(
+                        text(
+                            """
+                            SELECT conversation_id, latest_job_id, latest_selection_json, latest_result_json, messages_json, updated_at
+                            FROM conversation_sessions
+                            WHERE latest_job_id = :jid OR latest_result_json->>'analysis_id' = :jid
+                            ORDER BY updated_at DESC LIMIT 1
+                            """
+                        ),
+                        {"jid": job_id},
+                    ).fetchone()
+                    if pg_row:
+                        return {
+                            "conversation_id": pg_row[0],
+                            "latest_job_id": pg_row[1],
+                            "latest_selection": pg_row[2],
+                            "latest_result": pg_row[3],
+                            "messages": pg_row[4] or [],
+                            "updated_at": str(pg_row[5]),
+                        }
+            except Exception as exc:
+                self._pg_error = str(exc)
         with sqlite3.connect(self._sqlite_path) as conn:
             row = conn.execute(
                 """
@@ -492,31 +600,6 @@ class SpatialStore:
                 "messages": json.loads(row[4]) if row[4] else [],
                 "updated_at": row[5],
             }
-        if self._pg_engine is not None:
-            try:
-                with self._pg_engine.connect() as conn:
-                    pg_row = conn.execute(
-                        text(
-                            """
-                            SELECT conversation_id, latest_job_id, latest_selection_json, latest_result_json, messages_json, updated_at
-                            FROM conversation_sessions
-                            WHERE latest_job_id = :jid
-                            ORDER BY updated_at DESC LIMIT 1
-                            """
-                        ),
-                        {"jid": job_id},
-                    ).fetchone()
-                    if pg_row:
-                        return {
-                            "conversation_id": pg_row[0],
-                            "latest_job_id": pg_row[1],
-                            "latest_selection": pg_row[2],
-                            "latest_result": pg_row[3],
-                            "messages": pg_row[4] or [],
-                            "updated_at": str(pg_row[5]),
-                        }
-            except Exception:
-                pass
         return None
 
     def save_conversation_turn(
@@ -590,8 +673,8 @@ class SpatialStore:
                             ),
                             {"res": res_json, "jid": job_id},
                         )
-            except Exception:
-                pass
+            except Exception as exc:
+                self._pg_error = str(exc)
 
         if job_id and res_json:
             with sqlite3.connect(self._sqlite_path) as conn:
@@ -600,6 +683,76 @@ class SpatialStore:
                     (res_json, now, job_id),
                 )
                 conn.commit()
+
+    def save_spatial_rag_evidence(
+        self,
+        evidence_id: str,
+        city: str,
+        title: str,
+        summary: str,
+        metadata: dict[str, Any],
+        selection_geojson: dict[str, Any] | None = None,
+    ) -> None:
+        """Store compact Geo-Evidence chunks in Neon PostGIS spatial_rag_evidence for hybrid retrieval."""
+        if self._pg_engine is None:
+            return
+        try:
+            geom_str = json.dumps(selection_geojson) if selection_geojson else None
+            with self._pg_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO spatial_rag_evidence (id, city, title, summary, metadata, geom)
+                        VALUES (:id, :city, :title, :summary, CAST(:meta AS jsonb),
+                                CASE WHEN CAST(:geom AS text) IS NULL THEN NULL ELSE ST_SetSRID(ST_GeomFromGeoJSON(CAST(:geom AS text)), 4326) END)
+                        ON CONFLICT (id) DO UPDATE SET
+                            title = EXCLUDED.title,
+                            summary = EXCLUDED.summary,
+                            metadata = EXCLUDED.metadata,
+                            geom = COALESCE(EXCLUDED.geom, spatial_rag_evidence.geom)
+                        """
+                    ),
+                    {
+                        "id": evidence_id,
+                        "city": city,
+                        "title": title[:200],
+                        "summary": summary[:1500],
+                        "meta": json.dumps(metadata, default=str),
+                        "geom": geom_str,
+                    },
+                )
+        except Exception as exc:
+            self._pg_error = str(exc)
+
+    def query_spatial_rag_evidence(
+        self,
+        selection_geojson: dict[str, Any] | None,
+        limit: int = 4,
+    ) -> list[dict[str, Any]]:
+        """Retrieve nearby stored spatial evidence chunks via PostGIS ST_DWithin for Hybrid Spatial RAG."""
+        if self._pg_engine is None or selection_geojson is None:
+            return []
+        try:
+            with self._pg_engine.connect() as conn:
+                rows = conn.execute(
+                    text(
+                        """
+                        SELECT id, city, title, summary, created_at::text
+                        FROM spatial_rag_evidence
+                        WHERE geom IS NOT NULL
+                          AND ST_DWithin(geom::geography, ST_SetSRID(ST_GeomFromGeoJSON(:aoi), 4326)::geography, 5000)
+                        ORDER BY created_at DESC
+                        LIMIT :lim
+                        """
+                    ),
+                    {"aoi": json.dumps(selection_geojson), "lim": limit},
+                ).fetchall()
+            return [
+                {"id": r[0], "region": r[1], "title": r[2], "summary": r[3], "created_at": r[4]}
+                for r in rows
+            ]
+        except Exception:
+            return []
 
     def record_imagery_audit(
         self,

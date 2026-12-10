@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-from sklearn.ensemble import RandomForestClassifier
 
 from app.geoai.registry import GeoAIModelSpec, registry
 
@@ -17,8 +16,13 @@ LANDCOVER_CLASSES = {
 }
 
 
-def _train_baseline_rf() -> RandomForestClassifier:
+_BASELINE_RF: Any = None
+
+
+def _train_baseline_rf() -> Any:
     """Fit a small deterministic spectral-rule baseline RandomForest over physical index prototypes."""
+    from sklearn.ensemble import RandomForestClassifier
+
     rng = np.random.default_rng(42)
     # Features: [ndvi, water_prob, ndbi, sar_vv_db]
     samples_per_class = 80
@@ -54,7 +58,14 @@ def _train_baseline_rf() -> RandomForestClassifier:
     return clf
 
 
-_BASELINE_RF = _train_baseline_rf()
+_BASELINE_RF = None
+
+
+def _get_baseline_rf() -> Any:
+    global _BASELINE_RF
+    if _BASELINE_RF is None:
+        _BASELINE_RF = _train_baseline_rf()
+    return _BASELINE_RF
 
 
 def infer_landcover(
@@ -73,7 +84,7 @@ def infer_landcover(
         ndbi.ravel(),
         sar_arr.ravel(),
     ])
-    probs = _BASELINE_RF.predict_proba(features)
+    probs = _get_baseline_rf().predict_proba(features)
     preds = np.argmax(probs, axis=1).reshape(shape_2d)
     confidences = np.max(probs, axis=1).reshape(shape_2d)
 

@@ -158,6 +158,7 @@ export interface RecentJobItem {
   status: string
   progress_pct: number
   current_stage: string
+  title?: string
   question: string
   created_at: string
 }

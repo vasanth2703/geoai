@@ -60,7 +60,7 @@ def test_plan_execute_sync_and_pdf_report_in_demo_mode():
     assert len(payload["result"]["overlays"]) >= 2
     raster_imgs = [o for o in payload["result"]["overlays"] if o["category"] == "raster_image"]
     assert len(raster_imgs) >= 3
-    assert raster_imgs[0]["image_data_url"].startswith("data:image/png;base64,")
+    assert raster_imgs[0]["image_data_url"].startswith(("data:image/webp;base64,", "data:image/png;base64,"))
     assert len(raster_imgs[0]["image_bounds"]) == 4
     assert payload["result"]["composite_assessment"] is not None
 
@@ -218,10 +218,18 @@ def test_conversation_id_spatial_rag_followup_without_region():
     assert r_job.json()["session"]["conversation_id"] == conv_id
     assert len(r_job.json()["session"]["messages"]) >= 6
 
+    # Test renaming the analysis/conversation entry cleanly
+    r_ren = client.patch(f"/api/analysis/{job_id}", json={"title": "Custom Vagamon Test Run"})
+    assert r_ren.status_code == 200
+    assert r_ren.json()["title"] == "Custom Vagamon Test Run"
+    recent_titles = {item["job_id"]: item.get("title") for item in client.get("/api/analysis/recent").json()["items"]}
+    assert recent_titles.get(job_id) == "Custom Vagamon Test Run"
+
     r_del = client.delete(f"/api/analysis/{job_id}")
     assert r_del.status_code == 200
     assert r_del.json()["deleted"] is True
     assert client.get(f"/api/analysis/{job_id}").status_code == 404
+    assert client.get(f"/api/assistant/session/{conv_id}").status_code == 404
     recent_ids = [item["job_id"] for item in client.get("/api/analysis/recent").json()["items"]]
     assert job_id not in recent_ids
 

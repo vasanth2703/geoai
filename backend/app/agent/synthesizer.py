@@ -12,6 +12,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
 from app.agent.ai_gateway import call_gateway_chat
 from app.config import settings
+from app.db.store import store
 from app.schemas.analysis import AnalysisResult, CompositeAssessment, ScoreComponent
 from app.schemas.planner import QueryPlan
 
@@ -257,19 +258,15 @@ def synthesize_explanation(
     }
 
     system_rules = (
-        "You are GeoAI — Landslide Impact and Terrain Intelligence System. Write a concise, insightful, decision-ready, "
-        "evidence-cited response using ONLY the provided spatial evidence JSON and prior conversation turns.\n"
-        "Strict rules:\n"
-        "1. Lead with a direct 1-2 sentence verdict answering the user's question for this exact selected region.\n"
-        "2. Present structured findings as short bullet points citing exact numbers, units (km², ha, m, °, buildings/km²), "
-        "projected CRS (EPSG code), observation dates/periods, and data sources.\n"
-        "3. When landslide_susceptibility is present: interpret both overall mean risk AND localized peak slope/susceptibility "
-        "(e.g., explain that steep isolated >30° escarpments still pose localized hazard even if overall band is Low), "
-        "contrast Safe-Zone vs Danger/Caution-Zone buildings, note exposed road km, and give 2 practical terrain/drainage precautions.\n"
-        "4. Use prior conversation history for continuity on follow-up questions.\n"
-        "5. Explicitly state if Mode is DEMONSTRATION, if cross-region landslide transfer is uncalibrated outside Vagamon, or if any source was unavailable.\n"
-        "6. Distinguish missing vector coverage from a genuine zero count, and never issue statutory/legal clearance.\n"
-        "7. Format numbers with plain text and Unicode units (km², ha, m, °) — NEVER use LaTeX $...$ or \\text{} math syntax."
+        "You are GeoAI, a senior Geospatial & Terrain Intelligence advisor. Write a crisp, executive-ready, "
+        "decision-oriented brief grounded strictly in the provided spatial evidence and conversation context.\n"
+        "Strict formatting & quality rules:\n"
+        "1. Start with a 2-sentence Executive Verdict giving a clear recommendation and the single most important number.\n"
+        "2. Organize findings under short clean section headings (e.g., Built Environment, Terrain & Hazard, Infrastructure & Access, Key Guidance) with concise bullet points.\n"
+        "3. Use plain clean text without unnecessary symbols: NEVER wrap labels in backticks, NEVER write raw asterisks in the middle of phrases, and use clean Unicode units (km², ha, m, °, buildings/km²).\n"
+        "4. NEVER expose internal technical phrases like 'JSON payload', 'schema', 'API failed', 'Null', or snake_case key names. State missing checks naturally (e.g., 'Street-level pharmacy tags were incomplete in OpenStreetMap for this query').\n"
+        "5. When landslide susceptibility is included: contrast regional mean vs localized steep scarps (>30°), highlight Safe vs Danger/Caution buildings and exposed road km, and end with 2 concrete drainage/retaining-wall precautions.\n"
+        "6. Distinguish missing vector coverage from verified zero counts, note DEMONSTRATION mode or cross-region calibration limits when applicable, and state briefly that GeoAI is advisory rather than statutory clearance."
     )
 
     if settings.ai_gateway_configured:
@@ -364,13 +361,17 @@ def answer_followup_from_rag(
     session_data: dict[str, Any],
     history: list[dict[str, str]] | None = None,
 ) -> str:
-    """Answer follow-up chat turns directly from stored Spatial RAG session memory without re-running models."""
+    """Answer follow-up turns via Hybrid Spatial RAG (Session Memory + PostGIS spatial_rag_evidence)."""
     latest_res = session_data.get("latest_result") or {}
     prior_msgs = history or session_data.get("messages") or []
+    sel_geom = ((session_data.get("latest_selection") or latest_res.get("selection") or {}).get("geometry"))
+    nearby_evidence = store.query_spatial_rag_evidence(sel_geom, limit=3)
+
     rag_payload = {
         "conversation_id": conversation_id,
         "follow_up_question": question,
         "recent_conversation_turns": prior_msgs[-8:],
+        "nearby_postgis_rag_evidence": nearby_evidence,
         "previous_analysis": {
             "mode": latest_res.get("mode"),
             "geometry_summary": latest_res.get("geometry_summary"),
@@ -381,13 +382,12 @@ def answer_followup_from_rag(
         },
     }
     rules = (
-        "You are GeoAI — Landslide Impact and Terrain Intelligence System answering a FOLLOW-UP question "
-        "using ONLY the stored Spatial RAG evidence from this conversation_id.\n"
+        "You are GeoAI answering a follow-up question via Hybrid Spatial RAG (session evidence + nearby PostGIS spatial memory).\n"
         "Rules:\n"
-        "1. Answer the user's specific follow-up directly and concisely using exact metrics already computed in this session.\n"
-        "2. Do not claim new data was fetched; reference the stored sources and observation periods.\n"
-        "3. If a metric the user asks for is not in the stored analysis, clearly say so and suggest asking a targeted spatial query with the region attached.\n"
-        "4. Use plain Unicode units (km², ha, m, °), never LaTeX $...$ math."
+        "1. Lead with a direct, precise answer grounded strictly in the stored session & PostGIS evidence.\n"
+        "2. Cite exact metrics, units (km², ha, m, °), CRS, and source datasets cleanly without internal technical jargon (never mention 'JSON payload', 'schema', or 'Null').\n"
+        "3. Use clean headings and short bullets without stray markdown symbols or LaTeX math.\n"
+        "4. If a requested factor wasn't computed in the stored analysis, clearly recommend running that specific check on the active polygon."
     )
     if settings.gemini_configured:
         try:

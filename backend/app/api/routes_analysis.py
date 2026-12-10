@@ -27,6 +27,10 @@ class SaveLocationRequest(BaseModel):
     selection: GeometrySelection
 
 
+class RenameAnalysisRequest(BaseModel):
+    title: str
+
+
 @router.post("/plan")
 def plan_analysis(req: PlanRequest) -> dict[str, Any]:
     plan = create_query_plan(
@@ -60,7 +64,7 @@ def list_recent_analyses(limit: int = Query(default=15, ge=1, le=50)) -> dict[st
     return {"items": store.list_recent_jobs(limit=limit)}
 
 
-@router.get("/{analysis_id}", response_model=JobStatusResponse)
+@router.get("/{analysis_id}")
 def get_analysis_job(analysis_id: str) -> dict[str, Any]:
     job = store.get_job(analysis_id)
     if not job:
@@ -76,6 +80,17 @@ def get_analysis_job(analysis_id: str) -> dict[str, Any]:
             "messages": sess.get("messages") or [],
         }
     return job
+
+
+@router.patch("/{analysis_id}")
+def rename_analysis_job(analysis_id: str, req: RenameAnalysisRequest) -> dict[str, Any]:
+    clean = req.title.strip()
+    if not clean:
+        raise HTTPException(status_code=400, detail="Title cannot be empty.")
+    updated = store.rename_job(analysis_id, clean)
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Analysis job '{analysis_id}' not found.")
+    return {"renamed": True, "job_id": analysis_id, "title": clean[:160]}
 
 
 @router.delete("/{analysis_id}")

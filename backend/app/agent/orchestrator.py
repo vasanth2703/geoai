@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import gc
 import threading
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from app.agent.planner import create_query_plan
@@ -30,6 +32,7 @@ from app.schemas.analysis import (
 )
 from app.schemas.geometry import GeometrySelection
 from app.schemas.planner import QueryPlan
+from app.spatial.regions import match_target_region
 from app.spatial.engine import (
     calculate_building_density,
     calculate_elevation_statistics,
@@ -235,20 +238,20 @@ def _run_region_pipeline(
             ms_feats = [f for f in fused_bldg_features if f.get("properties", {}).get("dedup_source") == "ms_buildings"]
 
             if osm_feats:
-                osm_sampled = _sample_for_map(osm_feats, 4000)
+                osm_sampled = _sample_for_map(osm_feats, 1500)
                 lbl = f"Buildings — OSM ({len(osm_feats):,})" + (f" [{len(osm_sampled):,} shown]" if len(osm_sampled) < len(osm_feats) else "")
                 overlays.append(
                     generate_geojson_overlay("buildings", lbl, "vector", "#0f766e", osm_sampled, bldg_prov, visible=show_bldg_default)
                 )
             if ov_feats:
-                ov_sampled = _sample_for_map(ov_feats, 4000)
+                ov_sampled = _sample_for_map(ov_feats, 1500)
                 ov_prov = overture_res.get("provenance") or bldg_prov
                 lbl = f"Buildings — Overture Maps ({len(ov_feats):,})" + (f" [{len(ov_sampled):,} shown]" if len(ov_sampled) < len(ov_feats) else "")
                 overlays.append(
                     generate_geojson_overlay("buildings_overture", lbl, "vector", "#0284c7", ov_sampled, ov_prov, visible=show_bldg_default)
                 )
             if ms_feats:
-                ms_sampled = _sample_for_map(ms_feats, 4000)
+                ms_sampled = _sample_for_map(ms_feats, 1500)
                 ms_prov = ms_res.get("provenance") or bldg_prov
                 lbl = f"Buildings — Microsoft ML ({len(ms_feats):,})" + (f" [{len(ms_sampled):,} shown]" if len(ms_sampled) < len(ms_feats) else "")
                 overlays.append(
@@ -302,7 +305,7 @@ def _run_region_pipeline(
                 overlays.append(
                     generate_rgb_image_overlay(
                         "raster_rgb",
-                        f"Sentinel-2 True-Color RGB (2%-98% Stretch, {plan.time_period.end_year})",
+                        f"Sentinel-2 True-Color RGB ({plan.time_period.end_year})",
                         "#0ea5e9",
                         b["b04_end"],
                         b["b03_end"],
@@ -312,35 +315,37 @@ def _run_region_pipeline(
                         visible=("historical_water" in reqs or "flood_exposure" in reqs or ("landcover" in reqs and "vegetation_change" not in reqs)),
                     )
                 )
-            overlays.append(
-                generate_raster_image_overlay(
-                    "raster_ndvi",
-                    f"Sentinel-2 NDVI Band Visual ({plan.time_period.end_year})",
-                    "#16a34a",
-                    b["ndvi_end"],
-                    bbox,
-                    "ndvi",
-                    -0.1,
-                    0.75,
-                    raster_res.provenance,
-                    visible=("vegetation_change" in reqs or "landcover" in reqs),
+            if "vegetation_change" in reqs or "landcover" in reqs or "landcover_change" in reqs:
+                overlays.append(
+                    generate_raster_image_overlay(
+                        "raster_ndvi",
+                        f"Sentinel-2 NDVI Band Visual ({plan.time_period.end_year})",
+                        "#16a34a",
+                        b["ndvi_end"],
+                        bbox,
+                        "ndvi",
+                        -0.1,
+                        0.75,
+                        raster_res.provenance,
+                        visible=("vegetation_change" in reqs or "landcover" in reqs),
+                    )
                 )
-            )
-            overlays.append(
-                generate_raster_image_overlay(
-                    "raster_water_prob",
-                    f"Sentinel-2 MNDWI Water Visual ({plan.time_period.end_year})",
-                    "#0284c7",
-                    b["water_prob_end"],
-                    bbox,
-                    "water",
-                    0.0,
-                    1.0,
-                    raster_res.provenance,
-                    visible=("historical_water" in reqs),
+            if "historical_water" in reqs or "flood_exposure" in reqs:
+                overlays.append(
+                    generate_raster_image_overlay(
+                        "raster_water_prob",
+                        f"Sentinel-2 MNDWI Water Visual ({plan.time_period.end_year})",
+                        "#0284c7",
+                        b["water_prob_end"],
+                        bbox,
+                        "water",
+                        0.0,
+                        1.0,
+                        raster_res.provenance,
+                        visible=("historical_water" in reqs),
+                    )
                 )
-            )
-            if "elevation_m" in b:
+            if "elevation_m" in b and ("elevation" in reqs or "landslide_susceptibility" in reqs or "flood_exposure" in reqs):
                 overlays.append(
                     generate_raster_image_overlay(
                         "raster_elevation",
@@ -352,10 +357,10 @@ def _run_region_pipeline(
                         float(b["elevation_m"].min()),
                         float(b["elevation_m"].max()),
                         raster_res.provenance,
-                        visible=("elevation" in reqs and "flood_exposure" not in reqs),
+                        visible=("elevation" in reqs and "flood_exposure" not in reqs and "landslide_susceptibility" not in reqs),
                     )
                 )
-            if "sar_vv_db" in b:
+            if "sar_vv_db" in b and ("flood_exposure" in reqs or "historical_water" in reqs):
                 overlays.append(
                     generate_raster_image_overlay(
                         "raster_sar",
@@ -491,7 +496,37 @@ def _run_region_pipeline(
     else:
         overall_mode = "LIVE"
 
+    # Release large intermediate raster/vector buffers promptly on constrained hosts (Render 512MB)
+    gc.collect()
     return metrics, overlays, provenance_list, overall_mode
+
+
+def _build_unique_title(request: ExecuteRequest, plan: QueryPlan, metrics: dict[str, Any]) -> str:
+    """Create a distinct, human-readable title combining region, headline finding, and timestamp."""
+    poly = request.selection.to_analysis_polygon()
+    matched = match_target_region(poly)
+    raw_label = (request.selection.label or (matched["name"] if matched else "") or "").strip()
+    if raw_label:
+        region_part = raw_label.split("—")[0].split(":")[0].strip()[:28]
+    else:
+        c = poly.centroid
+        region_part = f"{c.y:.2f}°N, {c.x:.2f}°E"
+
+    topic = plan.query_type.replace("_", " ").title()
+    ls = metrics.get("landslide_susceptibility") or {}
+    bldg = metrics.get("building_density") or {}
+    if ls.get("available"):
+        topic = f"Landslide ({ls.get('susceptibility_band')}, {ls.get('mean_susceptibility_index')})"
+    elif bldg.get("building_count") is not None and "building_density" in plan.required_analyses:
+        topic = f"Buildings ({int(bldg['building_count']):,})"
+    elif metrics.get("flood_exposure", {}).get("available"):
+        topic = f"Flood Risk ({metrics['flood_exposure'].get('susceptibility_band')})"
+    elif metrics.get("nearby_amenities", {}).get("data_available"):
+        fac = metrics["nearby_amenities"]
+        topic = f"Facilities ({fac.get('schools', {}).get('count', 0)}S / {fac.get('hospitals', {}).get('count', 0)}H)"
+
+    stamp = datetime.now(timezone.utc).strftime("%d %b %H:%M")
+    return f"{region_part} — {topic} · {stamp}"
 
 
 def execute_analysis_sync(request: ExecuteRequest, job_id: str | None = None) -> AnalysisResult:
@@ -516,7 +551,7 @@ def execute_analysis_sync(request: ExecuteRequest, job_id: str | None = None) ->
 
     cache_key = store.make_cache_key(
         {
-            "cache_version": "v8_source_layers_and_visuals",
+            "cache_version": "v9_webp_rag_unique_titles",
             "q": request.question,
             "sel": request.selection.model_dump(),
             "cmp": request.comparison_selection.model_dump() if request.comparison_selection else None,
@@ -540,6 +575,7 @@ def execute_analysis_sync(request: ExecuteRequest, job_id: str | None = None) ->
             )
         if job_id:
             result.analysis_id = job_id
+            unique_title = _build_unique_title(request, plan, result.metrics)
             for i in range(len(stages)):
                 _update_stage(stages, i, "completed", "Served from spatial cache.")
             store.upsert_job(
@@ -551,6 +587,7 @@ def execute_analysis_sync(request: ExecuteRequest, job_id: str | None = None) ->
                 request.question,
                 result=result.model_dump(),
                 geometry_geojson=request.selection.geometry.model_dump(),
+                title=unique_title,
             )
         return result
 
@@ -611,6 +648,15 @@ def execute_analysis_sync(request: ExecuteRequest, job_id: str | None = None) ->
     )
 
     store.set_cached(cache_key, result.model_dump())
+    unique_title = _build_unique_title(request, plan, metrics)
+    store.save_spatial_rag_evidence(
+        evidence_id=analysis_id,
+        city=(request.selection.label or "india")[:64],
+        title=unique_title,
+        summary=explanation[:1400],
+        metadata={"query_type": plan.query_type, "mode": overall_mode, "area_km2": geom_summary.get("area_km2")},
+        selection_geojson=request.selection.geometry.model_dump(),
+    )
     if request.conversation_id:
         store.save_conversation_turn(
             request.conversation_id,
@@ -630,6 +676,7 @@ def execute_analysis_sync(request: ExecuteRequest, job_id: str | None = None) ->
             request.question,
             result=result.model_dump(),
             geometry_geojson=request.selection.geometry.model_dump(),
+            title=unique_title,
         )
     return result
 

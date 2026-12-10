@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS analysis_jobs (
     status TEXT NOT NULL,
     progress_pct INTEGER NOT NULL DEFAULT 0,
     current_stage TEXT NOT NULL DEFAULT 'queued',
+    title TEXT,
     question TEXT NOT NULL,
     selection_geom GEOMETRY(Geometry, 4326),
     result_json JSONB,
@@ -14,6 +15,8 @@ CREATE TABLE IF NOT EXISTS analysis_jobs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS title TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_analysis_jobs_geom
     ON analysis_jobs USING GIST (selection_geom);

@@ -94,6 +94,12 @@ export const apiClient = {
   deleteAnalysisJob: (jobId: string) =>
     jsonFetch<{ deleted: boolean; job_id: string }>(`${BASE_URL}/analysis/${jobId}`, { method: 'DELETE' }),
 
+  renameAnalysisJob: (jobId: string, title: string) =>
+    jsonFetch<{ renamed: boolean; job_id: string; title: string }>(`${BASE_URL}/analysis/${jobId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    }),
+
   getConversationSession: (conversationId: string) =>
     jsonFetch<{
       conversation_id: string

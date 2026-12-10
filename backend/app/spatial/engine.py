@@ -437,6 +437,14 @@ def compare_selected_regions(
     return {"analysis": "region_comparison", "region_a": region_a_name, "region_b": region_b_name, "comparison_rows": rows}
 
 
+def _round_coords(coords: Any) -> Any:
+    if isinstance(coords, (float, int)):
+        return round(float(coords), 5)
+    if isinstance(coords, list):
+        return [_round_coords(c) for c in coords]
+    return coords
+
+
 def generate_geojson_overlay(
     layer_id: str,
     name: str,
@@ -446,14 +454,27 @@ def generate_geojson_overlay(
     provenance: DataProvenance,
     visible: bool = True,
 ) -> MapOverlayLayer:
-    """14. Package analytical GeoJSON features with mandatory provenance for MapLibre."""
+    """14. Package analytical GeoJSON features with compact 5-decimal coordinates for fast MapLibre loading."""
+    compact_features: list[dict[str, Any]] = []
+    for f in features:
+        geom = f.get("geometry") or {}
+        compact_features.append(
+            {
+                "type": "Feature",
+                "properties": f.get("properties") or {},
+                "geometry": {
+                    "type": geom.get("type", "Polygon"),
+                    "coordinates": _round_coords(geom.get("coordinates", [])),
+                },
+            }
+        )
     return MapOverlayLayer(
         id=layer_id,
         name=name,
         category=category,  # type: ignore[arg-type]
         color=color,
         visible=visible,
-        geojson={"type": "FeatureCollection", "features": features},
+        geojson={"type": "FeatureCollection", "features": compact_features},
         provenance=provenance,
     )
 
@@ -468,11 +489,11 @@ def _encode_rgba_overlay(
     visible: bool,
     resampling: Image.Resampling = Image.Resampling.BILINEAR,
 ) -> MapOverlayLayer:
-    """Encode an RGBA NumPy array into a base64 PNG MapOverlayLayer."""
-    img = Image.fromarray(rgba, mode="RGBA").resize((512, 512), resampling)
+    """Encode an RGBA NumPy array into a lightweight WebP MapOverlayLayer (~15-30 KB instead of 500 KB PNG)."""
+    img = Image.fromarray(rgba, mode="RGBA").resize((256, 256), resampling)
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    img.save(buf, format="WEBP", quality=82, method=4)
+    data_url = "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
     minx, miny, maxx, maxy = bounds_4326
     coords = [
